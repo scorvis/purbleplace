@@ -11,6 +11,8 @@ import {
   type CakeOptionCategory,
   type FirstPersonHandsRig,
 } from './models';
+import { MultiplayerClient } from './multiplayer';
+import { RemotePlayerManager } from './remotePlayers';
 import { BOOK_CATALOG, BookShopScene } from './scenes/BookShopScene';
 import { CakesScene } from './scenes/CakesScene';
 import { ExchangeScene, type ExchangeActionResult } from './scenes/ExchangeScene';
@@ -26,12 +28,17 @@ import type {
   CakeIcing,
   CakePattern,
   CakeShape,
+  CakeSyncAction,
   CakeTopper,
   CakeTopping,
   Difficulty,
   FarmItemId,
   GameHudSnapshot,
   GameMode,
+  MultiplayerHudState,
+  MultiplayerPlayMode,
+  RemotePlayerInfo,
+  RoomChatMsg,
   ShopSlotKey,
 } from './types';
 
@@ -40,6 +47,16 @@ const _camGoalPos = new THREE.Vector3();
 const _camGoalTarget = new THREE.Vector3();
 const _avatarWorldPos = new THREE.Vector3();
 const _lookDir = new THREE.Vector3();
+const _daySky = new THREE.Color(0xdbeafe);
+const _nightSky = new THREE.Color(0x0a1328);
+const _dayHemiSky = new THREE.Color(0xfff6e5);
+const _nightHemiSky = new THREE.Color(0x1e3a6e);
+const _dayHemiGround = new THREE.Color(0x6f4324);
+const _nightHemiGround = new THREE.Color(0x111827);
+const _dayKeyColor = new THREE.Color(0xfff1d6);
+const _nightMoonKeyColor = new THREE.Color(0x9cb8f5);
+const _dayRimColor = new THREE.Color(0xfff1d6);
+const _nightRimColor = new THREE.Color(0x4a6aa8);
 
 interface ModeVisualPreset {
   sky: number;
@@ -48,8 +65,8 @@ interface ModeVisualPreset {
 }
 
 const MODE_VISUALS: Record<GameMode, ModeVisualPreset> = {
-  avatar: { sky: 0xcbe4f9, fogNear: 55, fogFar: 175 },
-  town: { sky: 0xcbe4f9, fogNear: 55, fogFar: 175 },
+  avatar: { sky: 0xdbeafe, fogNear: 105, fogFar: 255 },
+  town: { sky: 0xdbeafe, fogNear: 105, fogFar: 255 },
   cakes: { sky: 0xfbe8ee, fogNear: 28, fogFar: 60 },
   bookshop: { sky: 0xecfdf5, fogNear: 20, fogFar: 48 },
   exchange: { sky: 0xf1f5f9, fogNear: 20, fogFar: 46 },
@@ -74,6 +91,10 @@ export class PurbleEngine {
   private bookShopScene: BookShopScene;
   private exchangeScene: ExchangeScene;
   private keyLight: THREE.DirectionalLight;
+  private hemiLight: THREE.HemisphereLight;
+  private rimLight: THREE.DirectionalLight;
+  private nightMode = false;
+  private nightFactor = 0;
   private shadowFrustumSize = 13;
   private lastTownHudEmit = 0;
   private lastFarmHudEmit = 0;
@@ -161,6 +182,25 @@ export class PurbleEngine {
   private onHudUpdate: (snapshot: GameHudSnapshot) => void;
   private onContextLostChange?: (lost: boolean) => void;
 
+  // Concurrent Multiplayer Room State
+  private multiplayer: MultiplayerClient;
+  private remotePlayers: RemotePlayerManager;
+  private playMode: MultiplayerPlayMode = 'solo';
+  private mpStatus: MultiplayerHudState['status'] = 'idle';
+  private roomCode: string | null = null;
+  private localPlayerId: string | null = null;
+  private mpError: string | null = null;
+  private roomPlayers: RemotePlayerInfo[] = [];
+  private roomChat: RoomChatMsg[] = [];
+  private coopNotice: string | null = null;
+  private coopNoticeTimer = 0;
+  private lastNetSyncMs = 0;
+  private lastNetX = 0;
+  private lastNetZ = 0;
+  private lastNetYaw = 0;
+  private lastNetMode: GameMode = 'avatar';
+  private lastNetMoving = false;
+
   constructor(
     container: HTMLElement,
     onHudUpdate: (snapshot: GameHudSnapshot) => void,
@@ -233,9 +273,9 @@ export class PurbleEngine {
     this.scene.environmentIntensity = 0.46;
     pmrem.dispose();
 
-    // High-contrast 3-Point Rig for darker, crisper, unmistakable shadows
-    const hemi = new THREE.HemisphereLight(0xdbeafe, 0x5c3d28, 0.36);
-    this.scene.add(hemi);
+    // Warm High-contrast 3-Point Rig (prevents cool blue wash on brown wooden ground)
+    this.hemiLight = new THREE.HemisphereLight(0xfff6e5, 0x6f4324, 0.44);
+    this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight(0xfff1d6, 2.35);
     this.keyLight.position.set(8, 14, 9);
@@ -255,9 +295,9 @@ export class PurbleEngine {
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    const rimLight = new THREE.DirectionalLight(0xbae6fd, 0.26);
-    rimLight.position.set(-10, 8, -12);
-    this.scene.add(rimLight);
+    this.rimLight = new THREE.DirectionalLight(0xfff1d6, 0.24);
+    this.rimLight.position.set(-10, 8, -12);
+    this.scene.add(this.rimLight);
 
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const emitUpdate = () => this.emitHud();
@@ -274,7 +314,8 @@ export class PurbleEngine {
       (pts) => this.addPoints(pts),
       (cat, val) => this.triggerHandPickup(cat, val),
       () => this.setMode('town'),
-      (c) => this.addCoins(c)
+      (c) => this.addCoins(c),
+      (action, payload) => this.handleLocalCoopCakeAction(action, payload)
     );
     this.bookShopScene = new BookShopScene(
       maxAniso,
@@ -293,6 +334,95 @@ export class PurbleEngine {
       () => this.sellFirstOwnedBookInternal(),
       () => this.redeemPointsInternal()
     );
+
+    this.remotePlayers = new RemotePlayerManager({
+      town: this.townScene.root,
+      cakes: this.cakesScene.root,
+      bookshop: this.bookShopScene.root,
+      exchange: this.exchangeScene.root,
+    });
+
+    this.multiplayer = new MultiplayerClient({
+      onStatusChange: (status, error) => {
+        this.mpStatus = status;
+        if (error !== undefined) this.mpError = error;
+        this.emitHud();
+      },
+      onRoomJoined: ({ roomCode, playerId, players, chat, sharedCake }) => {
+        this.playMode = 'room';
+        this.roomCode = roomCode;
+        this.localPlayerId = playerId;
+        this.mpError = null;
+        this.roomPlayers = players;
+        this.roomChat = chat;
+        if (sharedCake) {
+          this.cakesScene.applySharedSnapshot(sharedCake);
+          this.difficulty = sharedCake.difficulty;
+        }
+        this.remotePlayers.syncPlayers(players, playerId);
+        if (this.mode === 'avatar') {
+          this.enterVillageNow();
+        } else {
+          this.broadcastPlayerPose(true);
+        }
+        this.emitHud();
+      },
+      onRoomLeft: () => {
+        this.playMode = 'solo';
+        this.roomCode = null;
+        this.localPlayerId = null;
+        this.roomPlayers = [];
+        this.roomChat = [];
+        this.coopNotice = null;
+        this.remotePlayers.syncPlayers([], null);
+        this.emitHud();
+      },
+      onPlayersChanged: (players, chatMessage) => {
+        this.roomPlayers = players;
+        if (chatMessage) {
+          this.roomChat = [...this.roomChat.slice(-59), chatMessage];
+        }
+        this.remotePlayers.syncPlayers(players, this.localPlayerId);
+        this.emitHud();
+      },
+      onPlayerMoved: (player) => {
+        const idx = this.roomPlayers.findIndex((p) => p.id === player.id);
+        if (idx >= 0) {
+          const next = [...this.roomPlayers];
+          next[idx] = player;
+          this.roomPlayers = next;
+        } else {
+          this.roomPlayers = [...this.roomPlayers, player];
+        }
+        this.remotePlayers.updateSinglePlayer(player, this.localPlayerId);
+        if (this.mode === 'town' && player.mode === 'town') {
+          this.emitHud();
+        }
+      },
+      onChatMessage: (message) => {
+        this.roomChat = [...this.roomChat.slice(-59), message];
+        if (message.playerId !== this.localPlayerId && !message.system) {
+          sound.pop();
+          this.remotePlayers.showChatBubble(
+            message.playerId,
+            message.senderName,
+            message.skinColor,
+            message.text
+          );
+        }
+        this.emitHud();
+      },
+      onCakeSync: ({ actorId, actorName, action, payload, sharedCake }) => {
+        if (actorId === this.localPlayerId) return;
+        this.cakesScene.applyRemoteCakeAction(action, payload, actorName, sharedCake);
+        this.difficulty = this.cakesScene.state.freeBake
+          ? this.difficulty
+          : sharedCake.difficulty;
+        this.coopNotice = `${actorName}: ${this.describeCoopAction(action, payload)}`;
+        this.coopNoticeTimer = 3.6;
+        this.emitHud();
+      },
+    });
 
     this.scene.add(this.townScene.root);
     this.scene.add(this.cakesScene.root);
@@ -563,6 +693,7 @@ export class PurbleEngine {
   };
 
   private onKeyDown = (e: KeyboardEvent) => {
+    sound.unlock();
     if (e.code === 'Escape') {
       e.preventDefault();
       if (document.activeElement instanceof HTMLElement) {
@@ -576,6 +707,12 @@ export class PurbleEngine {
       e.target instanceof HTMLInputElement ||
       e.target instanceof HTMLTextAreaElement
     ) {
+      return;
+    }
+
+    if (e.code === 'KeyN') {
+      e.preventDefault();
+      this.toggleNightMode();
       return;
     }
 
@@ -692,6 +829,17 @@ export class PurbleEngine {
     this.emitHud();
   }
 
+  public toggleNightMode(force?: boolean) {
+    const next = force ?? !this.nightMode;
+    if (next === this.nightMode) return;
+    this.nightMode = next;
+    sound.click();
+    if (this.mode === 'town' || this.mode === 'avatar') {
+      this.targetSkyColor.setHex(this.nightMode ? 0x0a1328 : MODE_VISUALS[this.mode].sky);
+    }
+    this.emitHud();
+  }
+
   private getActiveClickables(): THREE.Object3D[] {
     switch (this.mode) {
       case 'avatar':
@@ -708,6 +856,7 @@ export class PurbleEngine {
   }
 
   private onPointerDown = (e: PointerEvent) => {
+    sound.unlock();
     this.pointerDownPos.x = e.clientX;
     this.pointerDownPos.y = e.clientY;
     this.lastDragPos.x = e.clientX;
@@ -888,6 +1037,8 @@ export class PurbleEngine {
     }
     this.syncActiveSceneVisibility();
     this.resetCamera();
+    sound.setAmbientScene(room);
+    this.broadcastPlayerPose(true);
     this.emitHud();
   }
 
@@ -922,10 +1073,13 @@ export class PurbleEngine {
     this.roomKeys.clear();
     this.syncActiveSceneVisibility();
     this.resetCamera();
+    sound.setAmbientScene(newMode);
+    this.broadcastPlayerPose(true);
     this.emitHud();
   }
 
-  public confirmAvatarAndEnterVillage() {
+  private enterVillageNow() {
+    sound.unlock();
     sound.win();
     this.lastBuildingVisited = undefined;
     this.mode = 'town';
@@ -934,6 +1088,93 @@ export class PurbleEngine {
     this.townPos.set(_avatarWorldPos.x, 1.68, _avatarWorldPos.z);
     this.syncActiveSceneVisibility();
     this.resetCamera();
+    sound.setAmbientScene('town');
+    this.broadcastPlayerPose(true);
+    this.emitHud();
+  }
+
+  public confirmAvatarAndEnterVillage() {
+    if (this.playMode === 'room' && this.roomCode) {
+      this.enterVillageNow();
+      return;
+    }
+    this.playMode = 'solo';
+    this.enterVillageNow();
+  }
+
+  public createMultiplayerRoom() {
+    sound.unlock();
+    sound.click();
+    this.mpError = null;
+    this.multiplayer.createRoom(this.avatar, this.cakesScene.getSharedSnapshot());
+  }
+
+  public joinMultiplayerRoom(code: string) {
+    sound.unlock();
+    sound.click();
+    this.mpError = null;
+    this.multiplayer.joinRoom(code, this.avatar);
+  }
+
+  public leaveMultiplayerRoom() {
+    sound.click();
+    this.multiplayer.leaveRoom();
+  }
+
+  public clearMultiplayerError() {
+    if (this.mpError) {
+      this.mpError = null;
+      this.emitHud();
+    }
+  }
+
+  public sendRoomChat(text: string) {
+    if (!this.roomCode) return;
+    this.multiplayer.sendChat(text);
+  }
+
+  private handleLocalCoopCakeAction(action: CakeSyncAction, payload: Record<string, unknown>) {
+    if (this.playMode !== 'room' || !this.roomCode) return;
+    this.multiplayer.sendCakeAction(action, payload);
+  }
+
+  private describeCoopAction(action: CakeSyncAction, payload: Record<string, unknown>): string {
+    switch (action) {
+      case 'applyShape':
+        return `picked ${String(payload.shape ?? '')} pan`;
+      case 'applyBatter':
+        return `poured ${String(payload.batter ?? '')} batter`;
+      case 'applyTiers':
+        return `set ${String(payload.tiers ?? 1)} tier(s)`;
+      case 'applyIcing':
+        return `frosted ${String(payload.icing ?? '')} cream`;
+      case 'applyPattern':
+        return `piped ${String(payload.pattern ?? '')} pattern`;
+      case 'applyTopping':
+        return `added ${String(payload.topping ?? '')}`;
+      case 'applyTopper':
+        return `placed ${String(payload.topper ?? '')} topper`;
+      case 'applyCard':
+        return `attached ${String(payload.card ?? '')} card`;
+      case 'setText':
+        return `wrote "${String(payload.text ?? '')}"`;
+      case 'deliverSuccess':
+        return 'delivered the cake!';
+      case 'deliverFail':
+        return 'missed an ingredient!';
+      case 'resetPlate':
+        return 'cleared the plate';
+      default:
+        return 'updated the bakery';
+    }
+  }
+
+  public setAvatarName(name: string) {
+    const clean = name.slice(0, 16);
+    this.avatar = { ...this.avatar, name: clean };
+    if (this.roomCode) {
+      this.broadcastPlayerPose(true, true);
+    }
     this.emitHud();
   }
 
@@ -943,6 +1184,7 @@ export class PurbleEngine {
     sound.pop();
     this.townScene.setAvatar(this.avatar);
     this.handsRig.sleeveMats.forEach((m) => m.color.setHex(this.avatar.skinColor));
+    if (this.roomCode) this.broadcastPlayerPose(true, true);
     this.emitHud();
   }
 
@@ -951,6 +1193,7 @@ export class PurbleEngine {
     sound.click();
     this.townScene.setAvatar(this.avatar);
     this.handsRig.sleeveMats.forEach((m) => m.color.setHex(hex));
+    if (this.roomCode) this.broadcastPlayerPose(true, true);
     this.emitHud();
   }
 
@@ -959,6 +1202,7 @@ export class PurbleEngine {
     this.avatar = { ...this.avatar, [slot]: next };
     sound.click();
     this.townScene.setAvatar(this.avatar);
+    if (this.roomCode) this.broadcastPlayerPose(true, true);
     this.emitHud();
   }
 
@@ -990,7 +1234,8 @@ export class PurbleEngine {
 
   public resetCamera() {
     const vis = MODE_VISUALS[this.mode];
-    this.targetSkyColor.setHex(vis.sky);
+    const isOutdoor = this.mode === 'town' || this.mode === 'avatar';
+    this.targetSkyColor.setHex(isOutdoor && this.nightMode ? 0x0a1328 : vis.sky);
     if (this.scene.fog instanceof THREE.Fog) {
       this.scene.fog.near = vis.fogNear;
       this.scene.fog.far = vis.fogFar;
@@ -1165,6 +1410,7 @@ export class PurbleEngine {
       bookBagIds: [...this.bookBagIds],
       basket: { ...this.basket },
       mouseLookEnabled: this.mouseLookEnabled,
+      nightMode: this.nightMode,
       avatar: { ...this.avatar },
       hoveredBuilding: this.hoveredBuilding,
       nearbyBuilding: this.townScene.nearbyBuilding,
@@ -1179,7 +1425,65 @@ export class PurbleEngine {
       cakes: { ...this.cakesScene.state, current: { ...this.cakesScene.state.current } },
       bookshop: { ...this.bookShopScene.state },
       exchange: { ...this.exchangeScene.state },
+      multiplayer: {
+        playMode: this.playMode,
+        status: this.mpStatus,
+        roomCode: this.roomCode,
+        localPlayerId: this.localPlayerId,
+        error: this.mpError,
+        players: this.roomPlayers,
+        chatMessages: this.roomChat,
+        coopNotice: this.coopNotice,
+      },
     });
+  }
+
+  private broadcastPlayerPose(force = false, includeAvatar = false) {
+    if (this.playMode !== 'room' || !this.roomCode) return;
+    const nowMs = performance.now();
+    if (!force && nowMs - this.lastNetSyncMs < 65) return;
+
+    const x = this.mode === 'town' ? this.townPos.x : this.roomPos.x;
+    const z = this.mode === 'town' ? this.townPos.z : this.roomPos.z;
+    const yaw =
+      this.mode === 'town'
+        ? this.townBaseYaw - this.smoothMouseX * 1.25
+        : this.roomBaseYaw - this.smoothMouseX * 1.35;
+    const moving =
+      this.mode === 'town'
+        ? this.townScene.isAutoWalking() ||
+          this.roomKeys.has('KeyW') ||
+          this.roomKeys.has('KeyS') ||
+          this.roomKeys.has('KeyA') ||
+          this.roomKeys.has('KeyD') ||
+          this.roomKeys.has('ArrowUp') ||
+          this.roomKeys.has('ArrowDown') ||
+          this.roomKeys.has('ArrowLeft') ||
+          this.roomKeys.has('ArrowRight')
+        : this.isWalkingRoom;
+
+    const moved =
+      Math.hypot(x - this.lastNetX, z - this.lastNetZ) > 0.04 ||
+      Math.abs(yaw - this.lastNetYaw) > 0.04 ||
+      this.mode !== this.lastNetMode ||
+      moving !== this.lastNetMoving;
+
+    if (!force && !moved) return;
+
+    this.lastNetSyncMs = nowMs;
+    this.lastNetX = x;
+    this.lastNetZ = z;
+    this.lastNetYaw = yaw;
+    this.lastNetMode = this.mode;
+    this.lastNetMoving = moving;
+    this.multiplayer.sendPlayerUpdate(
+      this.mode,
+      x,
+      z,
+      yaw,
+      moving,
+      includeAvatar ? this.avatar : undefined
+    );
   }
 
   private updateCameraFromMouseAndKeys(delta: number) {
@@ -1415,6 +1719,43 @@ export class PurbleEngine {
 
       this.updateCameraFromMouseAndKeys(delta);
 
+      this.nightFactor = THREE.MathUtils.damp(
+        this.nightFactor,
+        this.nightMode ? 1 : 0,
+        4.5,
+        delta
+      );
+
+      if (this.mode === 'avatar' || this.mode === 'town') {
+        const nf = this.nightFactor;
+        this.targetSkyColor.copy(_daySky).lerp(_nightSky, nf);
+        this.hemiLight.color.copy(_dayHemiSky).lerp(_nightHemiSky, nf);
+        this.hemiLight.groundColor.copy(_dayHemiGround).lerp(_nightHemiGround, nf);
+        this.hemiLight.intensity = THREE.MathUtils.lerp(0.44, 0.28, nf);
+        this.keyLight.color.copy(_dayKeyColor).lerp(_nightMoonKeyColor, nf);
+        this.keyLight.intensity = THREE.MathUtils.lerp(2.35, 0.58, nf);
+        this.rimLight.color.copy(_dayRimColor).lerp(_nightRimColor, nf);
+        this.rimLight.intensity = THREE.MathUtils.lerp(0.24, 0.34, nf);
+        this.scene.environmentIntensity = THREE.MathUtils.lerp(0.46, 0.24, nf);
+        this.renderer.toneMappingExposure = THREE.MathUtils.lerp(1.05, 1.18, nf);
+        this.townScene.updateNightFactor(
+          nf,
+          elapsed,
+          this.camera.position.x,
+          this.camera.position.z
+        );
+      } else {
+        this.hemiLight.color.copy(_dayHemiSky);
+        this.hemiLight.groundColor.copy(_dayHemiGround);
+        this.hemiLight.intensity = 0.44;
+        this.keyLight.color.copy(_dayKeyColor);
+        this.keyLight.intensity = 2.35;
+        this.rimLight.color.copy(_dayRimColor);
+        this.rimLight.intensity = 0.24;
+        this.scene.environmentIntensity = 0.46;
+        this.renderer.toneMappingExposure = 1.05;
+      }
+
       this.currentSkyColor.lerp(this.targetSkyColor, 1 - Math.exp(-5 * delta));
       if (this.scene.fog instanceof THREE.Fog) {
         this.scene.fog.color.copy(this.currentSkyColor);
@@ -1478,6 +1819,19 @@ export class PurbleEngine {
         this.exchangeScene.update(delta, elapsed);
       }
 
+      if (this.coopNoticeTimer > 0) {
+        this.coopNoticeTimer = Math.max(0, this.coopNoticeTimer - delta);
+        if (this.coopNoticeTimer === 0 && this.coopNotice !== null) {
+          this.coopNotice = null;
+          this.emitHud();
+        }
+      }
+
+      if (this.playMode === 'room' && this.roomCode) {
+        this.broadcastPlayerPose(false);
+        this.remotePlayers.update(delta, elapsed);
+      }
+
       this.renderer.render(this.scene, this.camera);
 
       if (this.isSoftwareGl) {
@@ -1496,8 +1850,12 @@ export class PurbleEngine {
 
   public dispose() {
     this.disposed = true;
+    sound.stopMusic();
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+
+    this.multiplayer.dispose();
+    this.remotePlayers.dispose();
 
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('keydown', this.onKeyDown);

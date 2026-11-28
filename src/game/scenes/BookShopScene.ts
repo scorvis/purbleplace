@@ -115,6 +115,7 @@ interface BookDisplayEntry {
   item: BookCatalogItem;
   bookMeshGroup: THREE.Group;
   worldPos: THREE.Vector3;
+  baseTiltX: number;
 }
 
 export class BookShopScene {
@@ -145,6 +146,7 @@ export class BookShopScene {
   private speechBubble = createSpeechBubbleController(3.1, 1.18);
   private bubbleTimer = 5.5;
   private ambientBubbleTimer = 7.5;
+  private soundAmbienceTimer = 3.8;
   private ambientCursor = 0;
   private bookCounter = 0;
 
@@ -372,7 +374,7 @@ export class BookShopScene {
       );
       cover.position.y = 0.052;
       cover.castShadow = true;
-      cover.layers.set(1);
+      cover.layers.enable(1);
       cover.userData.bookId = item.id;
       cover.userData.hoverLabel = `Pick "${item.title}" (${item.priceCoins}c) [P / Click]`;
       bookGrp.add(cover);
@@ -390,6 +392,7 @@ export class BookShopScene {
         item,
         bookMeshGroup: bookGrp,
         worldPos: new THREE.Vector3(x, y, z),
+        baseTiltX: tiltX,
       });
     };
 
@@ -806,14 +809,42 @@ export class BookShopScene {
     if (this.billingRing) {
       const mat = this.billingRing.material as THREE.MeshBasicMaterial;
       mat.opacity = this.state.nearBillingSpot ? 0.92 : 0.48 + Math.sin(elapsed * 3.0) * 0.16;
+      const pulse = this.state.nearBillingSpot ? 1.06 + Math.sin(elapsed * 6.0) * 0.06 : 1.0;
+      this.billingRing.scale.setScalar(pulse);
+    }
+
+    for (const d of this.bookDisplays) {
+      if (!d.bookMeshGroup.visible) continue;
+      const focused = d.item.id === this.hoveredBookId || d.item.id === this.state.nearbyBookId;
+      const targetY = focused ? 0.085 + Math.sin(elapsed * 4.2) * 0.025 : 0;
+      const targetScale = focused ? 1.12 : 1.0;
+      d.bookMeshGroup.position.y = THREE.MathUtils.damp(d.bookMeshGroup.position.y, targetY, 12, delta);
+      const s = THREE.MathUtils.damp(d.bookMeshGroup.scale.x, targetScale, 12, delta);
+      d.bookMeshGroup.scale.setScalar(s);
+      d.bookMeshGroup.rotation.x = THREE.MathUtils.damp(
+        d.bookMeshGroup.rotation.x,
+        focused ? d.baseTiltX + 0.12 : d.baseTiltX,
+        10,
+        delta
+      );
     }
 
     for (const npc of this.npcs) {
-      npc.group.position.y = npc.baseY + Math.sin(elapsed * 2.1 + npc.phase) * 0.02;
+      npc.group.position.y = npc.baseY + Math.sin(elapsed * 2.1 + npc.phase) * 0.022;
       if (npc.reading) {
         const rightArm = npc.group.getObjectByName('rightArm');
-        if (rightArm) rightArm.rotation.x = -0.68 + Math.sin(elapsed * 1.4 + npc.phase) * 0.08;
+        const leftArm = npc.group.getObjectByName('leftArm');
+        if (rightArm) rightArm.rotation.x = -0.68 + Math.sin(elapsed * 1.6 + npc.phase) * 0.14;
+        if (leftArm) leftArm.rotation.x = -0.42 + Math.cos(elapsed * 1.2 + npc.phase) * 0.06;
+      } else {
+        npc.group.rotation.y = -Math.PI / 2 + Math.sin(elapsed * 0.9 + npc.phase) * 0.08;
       }
+    }
+
+    this.soundAmbienceTimer -= delta;
+    if (this.soundAmbienceTimer <= 0) {
+      this.soundAmbienceTimer = 4.5 + Math.random() * 3.5;
+      sound.bookshopAmbience(0.75);
     }
 
     this.ambientBubbleTimer -= delta;

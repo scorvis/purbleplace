@@ -24,6 +24,7 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
     tomatoes: 0,
   },
   mouseLookEnabled: true,
+  nightMode: false,
   avatar: { ...AVATAR_PRESETS[0] },
   hoveredBuilding: null,
   nearbyBuilding: null,
@@ -77,6 +78,16 @@ const INITIAL_SNAPSHOT: GameHudSnapshot = {
     countingCoinsActive: false,
     feedback: 'Walk up to the Exchange Counter! See all 8 farm produce prices left & right, or press [E] to Sell ALL.',
     totalEarnedCoins: 0,
+  },
+  multiplayer: {
+    playMode: 'solo',
+    status: 'idle',
+    roomCode: null,
+    localPlayerId: null,
+    error: null,
+    players: [],
+    chatMessages: [],
+    coopNotice: null,
   },
 };
 

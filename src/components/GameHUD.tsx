@@ -3,25 +3,35 @@ import {
   ArrowLeft,
   BookOpen,
   Cake,
+  Check,
   ChevronDown,
   ChevronUp,
   Coffee,
   Coins,
+  Copy,
   DoorOpen,
+  KeyRound,
   Landmark,
   Lock,
+  LogOut,
   MessageCircle,
+  Moon,
   MousePointer,
+  Music,
   Pause,
   PenLine,
   Play,
+  Plus,
   RotateCcw,
+  Send,
   ShoppingBag,
   ShoppingBasket,
   SkipForward,
   Sparkles,
   Sprout,
+  Sun,
   User,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -77,21 +87,57 @@ const DIFFICULTIES: { id: Difficulty; label: string }[] = [
 
 const AVATAR_SLOTS: ShopSlotKey[] = ['hat', 'eyes', 'nose', 'mouth', 'outfit'];
 
+const LOCATION_LABELS: Record<GameMode, string> = {
+  avatar: 'Avatar Dais',
+  town: 'Village',
+  cakes: 'Bakery',
+  bookshop: 'Book Shop',
+  exchange: 'Exchange',
+};
+
 export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
   const [dockOpen, setDockOpen] = useState(true);
   const [chatOpen, setChatOpen] = useState(true);
+  const [roomChatOpen, setRoomChatOpen] = useState(true);
+  const [playModeOpen, setPlayModeOpen] = useState(false);
+  const [joinCodeInput, setJoinCodeInput] = useState('');
+  const [roomChatInput, setRoomChatInput] = useState('');
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [unreadRoomMsgs, setUnreadRoomMsgs] = useState(0);
   const [muted, setMuted] = useState(false);
+  const [musicMuted, setMusicMuted] = useState(false);
   const [pointsPopup, setPointsPopup] = useState<number | null>(null);
   const [coinsPopup, setCoinsPopup] = useState<number | null>(null);
   const prevScoreRef = useRef(snapshot.totalScore);
   const prevCoinsRef = useRef(snapshot.coins);
+  const prevRoomChatLenRef = useRef(snapshot.multiplayer.chatMessages.length);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const roomChatScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
     }
   }, [snapshot.cakes.chatLog.length, chatOpen]);
+
+  useEffect(() => {
+    const len = snapshot.multiplayer.chatMessages.length;
+    if (roomChatOpen) {
+      setUnreadRoomMsgs(0);
+      if (roomChatScrollRef.current) {
+        roomChatScrollRef.current.scrollTop = roomChatScrollRef.current.scrollHeight;
+      }
+    } else if (len > prevRoomChatLenRef.current) {
+      setUnreadRoomMsgs((c) => c + (len - prevRoomChatLenRef.current));
+    }
+    prevRoomChatLenRef.current = len;
+  }, [snapshot.multiplayer.chatMessages.length, roomChatOpen]);
+
+  useEffect(() => {
+    if (snapshot.mode !== 'avatar' && playModeOpen) {
+      setPlayModeOpen(false);
+    }
+  }, [snapshot.mode, playModeOpen]);
 
   useEffect(() => {
     if (snapshot.totalScore > prevScoreRef.current) {
@@ -133,8 +179,14 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
 
   const toggleMute = () => {
     const next = !muted;
-    sound.muted = next;
+    sound.setMuted(next);
     setMuted(next);
+  };
+
+  const toggleMusic = () => {
+    const next = !musicMuted;
+    sound.setMusicMuted(next);
+    setMusicMuted(next);
   };
 
   const surfaceCls = 'bg-white/95 text-slate-900 border border-slate-900/10 shadow-xl';
@@ -166,7 +218,7 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between p-4 sm:p-5">
       {/* Top Bar: Opening Title Banner in Avatar Mode OR Compact HUD Bar */}
       {snapshot.mode === 'avatar' ? (
-        <div className="flex flex-col items-center pt-2 text-center">
+        <div className="relative flex flex-col items-center pt-2 text-center">
           <div className="pointer-events-auto rounded-2xl bg-white/95 px-7 py-3.5 text-slate-900 shadow-xl border border-slate-900/10">
             <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-balance">
               Purble Place - Reimagined
@@ -175,6 +227,28 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
               Choose your 3D Purble character at the welcome pedestal, then step into the village
             </p>
           </div>
+          <button
+            type="button"
+            onClick={() => engine?.toggleNightMode()}
+            title="Toggle Day / Night Mode (N)"
+            className={`pointer-events-auto sm:absolute sm:right-0 sm:top-2 mt-2 sm:mt-0 inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold shadow-xl border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              snapshot.nightMode
+                ? 'bg-slate-900 text-amber-200 border-amber-300/30 hover:bg-slate-800'
+                : 'bg-white/95 text-slate-900 border-slate-900/10 hover:bg-slate-100'
+            }`}
+          >
+            {snapshot.nightMode ? (
+              <>
+                <Moon className="h-3.5 w-3.5 text-amber-300" />
+                Night Mode (N)
+              </>
+            ) : (
+              <>
+                <Sun className="h-3.5 w-3.5 text-amber-500" />
+                Day Mode (N)
+              </>
+            )}
+          </button>
         </div>
       ) : (
         <div className="flex items-start justify-between gap-4">
@@ -276,6 +350,68 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
                 </>
               )}
             </button>
+            <button
+              type="button"
+              onClick={() => engine?.toggleNightMode()}
+              title="Toggle Day / Night Mode (N)"
+              className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                snapshot.nightMode
+                  ? 'bg-slate-900 text-amber-200 hover:bg-slate-800'
+                  : 'bg-sky-50 text-sky-900 hover:bg-sky-100'
+              }`}
+            >
+              {snapshot.nightMode ? (
+                <>
+                  <Moon className="h-3.5 w-3.5 text-amber-300" />
+                  Night (N)
+                </>
+              ) : (
+                <>
+                  <Sun className="h-3.5 w-3.5 text-amber-500" />
+                  Day (N)
+                </>
+              )}
+            </button>
+
+            {snapshot.multiplayer.roomCode && (
+              <>
+                <span className={mutedTextCls} aria-hidden="true">
+                  ·
+                </span>
+                <div className="inline-flex items-center gap-1.5 rounded-lg bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-900 border border-violet-200">
+                  <Users className="h-3.5 w-3.5 text-violet-600 shrink-0" />
+                  <span className="font-mono tracking-wider font-bold">
+                    {snapshot.multiplayer.roomCode}
+                  </span>
+                  <span className="text-violet-500">
+                    ({snapshot.multiplayer.players.length})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (snapshot.multiplayer.roomCode) {
+                        navigator.clipboard?.writeText(snapshot.multiplayer.roomCode);
+                        setCopiedCode(true);
+                        window.setTimeout(() => setCopiedCode(false), 1600);
+                      }
+                    }}
+                    className="ml-0.5 rounded p-0.5 text-violet-600 hover:bg-violet-200/70 cursor-pointer"
+                    title="Copy Room Code"
+                  >
+                    {copiedCode ? <Check className="h-3 w-3 text-emerald-600" /> : <Copy className="h-3 w-3" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => engine?.leaveMultiplayerRoom()}
+                    className="ml-0.5 inline-flex items-center gap-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-200 cursor-pointer"
+                    title="Leave Room"
+                  >
+                    <LogOut className="h-2.5 w-2.5" />
+                    Leave
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Right-Side Contextual Cards (Bakery Dialogue / Live Farm Status / Book Counter / City Exchange Desk) */}
@@ -394,6 +530,12 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
               {HOVER_DESCRIPTIONS[snapshot.hoveredBuilding]}
             </div>
           )}
+
+        {snapshot.mode === 'cakes' && snapshot.multiplayer.coopNotice && (
+          <div className="rounded-xl bg-violet-700 px-4 py-1.5 text-xs font-semibold text-white shadow-xl">
+            {snapshot.multiplayer.coopNotice}
+          </div>
+        )}
 
         {snapshot.mode === 'cakes' && snapshot.cakes.hoveredOption && (
           <div className={`rounded-lg px-3.5 py-1.5 text-xs font-semibold ${surfaceCls}`}>
@@ -529,18 +671,43 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={toggleMute}
-                  className="inline-flex items-center justify-center rounded-lg bg-slate-100 p-1.5 cursor-pointer"
-                  aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-                >
-                  {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={toggleMusic}
+                    className={`inline-flex items-center justify-center rounded-lg p-1.5 cursor-pointer ${
+                      musicMuted ? 'bg-slate-100 text-slate-400' : 'bg-violet-100 text-violet-700'
+                    }`}
+                    title={musicMuted ? 'Enable Ambient Music' : 'Mute Ambient Music'}
+                    aria-label={musicMuted ? 'Enable ambient music' : 'Mute ambient music'}
+                  >
+                    <Music className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    className="inline-flex items-center justify-center rounded-lg bg-slate-100 p-1.5 cursor-pointer"
+                    aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                  >
+                    {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                  </button>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-800">
+                    <User className="h-3.5 w-3.5 text-violet-600 shrink-0" />
+                    <span className="text-slate-500">Name:</span>
+                    <input
+                      type="text"
+                      maxLength={16}
+                      value={snapshot.avatar.name}
+                      onChange={(e) => engine?.setAvatarName(e.target.value)}
+                      placeholder="Your name..."
+                      className="w-24 bg-transparent font-bold text-slate-900 focus:outline-none border-b border-slate-300 focus:border-violet-600"
+                    />
+                  </div>
                   {AVATAR_SLOTS.map((slot) => (
                     <button
                       key={slot}
@@ -556,13 +723,35 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
                   ))}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => engine?.confirmAvatarAndEnterVillage()}
-                  className="rounded-xl bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  Enter Village
-                </button>
+                {snapshot.multiplayer.roomCode ? (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => engine?.confirmAvatarAndEnterVillage()}
+                      className="rounded-xl bg-violet-600 px-4 py-2 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Back to Room ({snapshot.multiplayer.roomCode})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => engine?.leaveMultiplayerRoom()}
+                      className="rounded-xl bg-rose-100 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-200 cursor-pointer whitespace-nowrap shrink-0"
+                    >
+                      Leave
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      engine?.clearMultiplayerError();
+                      setPlayModeOpen(true);
+                    }}
+                    className="rounded-xl bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-700 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Continue to Play →
+                  </button>
+                )}
               </div>
             </div>
           ) : (
@@ -637,6 +826,17 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                     View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleMusic}
+                    className={`inline-flex items-center justify-center rounded-lg p-1.5 cursor-pointer ${
+                      musicMuted ? `${subtleBgCls} opacity-50` : 'bg-amber-500/20 text-amber-700'
+                    }`}
+                    title={musicMuted ? 'Enable Ambient Music' : 'Mute Ambient Music'}
+                    aria-label={musicMuted ? 'Enable ambient music' : 'Mute ambient music'}
+                  >
+                    <Music className="h-4 w-4" />
                   </button>
                   <button
                     type="button"
@@ -1021,11 +1221,239 @@ export const GameHUD: React.FC<GameHUDProps> = ({ snapshot, engineRef }) => {
         </div>
       )}
 
+      {/* Post-Avatar Play Mode Selector (Free Play / Create Room / Join with Room Code) */}
+      {snapshot.mode === 'avatar' && playModeOpen && (
+        <div className="pointer-events-auto fixed inset-0 z-20 flex items-center justify-center bg-slate-900/45 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-white p-5 text-slate-900 shadow-2xl border border-slate-900/10">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-900/10">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-900">
+                  Choose How to Play
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  Playing as <span className="font-bold text-violet-700">{snapshot.avatar.name.trim() || 'Player'}</span>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPlayModeOpen(false)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                aria-label="Back to avatar customization"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {snapshot.multiplayer.error && (
+              <div className="mt-3 rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 border border-rose-200">
+                {snapshot.multiplayer.error}
+              </div>
+            )}
+
+            <div className="mt-4 flex flex-col gap-3">
+              {/* Option 1: Free Play (Current Solo Mode) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setPlayModeOpen(false);
+                  engine?.confirmAvatarAndEnterVillage();
+                }}
+                className="flex items-center justify-between gap-3 rounded-xl bg-slate-900 px-4 py-3 text-left text-white hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                <div>
+                  <div className="text-sm font-bold">Free Play (Solo)</div>
+                  <div className="text-xs text-slate-300">
+                    Explore Purble Valley, bake, farm &amp; trade on your own
+                  </div>
+                </div>
+                <Play className="h-4 w-4 text-amber-300 shrink-0" />
+              </button>
+
+              {/* Option 2: Create a New Multiplayer Room */}
+              <button
+                type="button"
+                disabled={snapshot.multiplayer.status === 'connecting'}
+                onClick={() => engine?.createMultiplayerRoom()}
+                className="flex items-center justify-between gap-3 rounded-xl bg-violet-600 px-4 py-3 text-left text-white hover:bg-violet-700 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <div>
+                  <div className="text-sm font-bold">
+                    {snapshot.multiplayer.status === 'connecting' ? 'Connecting…' : 'Create New Room'}
+                  </div>
+                  <div className="text-xs text-violet-100">
+                    Get a shareable room code to roam, chat &amp; bake together
+                  </div>
+                </div>
+                <Plus className="h-5 w-5 text-white shrink-0" />
+              </button>
+
+              {/* Option 3: Join Existing Room with Code */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (joinCodeInput.trim()) {
+                    engine?.joinMultiplayerRoom(joinCodeInput.trim());
+                  }
+                }}
+                className="rounded-xl bg-slate-50 p-3 border border-slate-900/10"
+              >
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 mb-2">
+                  <KeyRound className="h-3.5 w-3.5 text-emerald-600" />
+                  Join a Friend&rsquo;s Room
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    maxLength={8}
+                    value={joinCodeInput}
+                    onChange={(e) => {
+                      engine?.clearMultiplayerError();
+                      setJoinCodeInput(e.target.value.toUpperCase());
+                    }}
+                    placeholder="Enter Room Code (e.g. K7M4P2)"
+                    className="flex-1 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono font-bold uppercase tracking-wider text-slate-900 placeholder:font-sans placeholder:normal-case placeholder:tracking-normal placeholder:font-normal placeholder:text-slate-400 focus:border-emerald-600 focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!joinCodeInput.trim() || snapshot.multiplayer.status === 'connecting'}
+                    className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Join Room
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Separate Multiplayer Room Chat & Live Players Panel */}
+      {snapshot.mode !== 'avatar' && snapshot.multiplayer.roomCode && (
+        <div className="pointer-events-auto fixed left-4 top-20 z-10 flex w-[275px] sm:w-[300px] flex-col rounded-2xl bg-white/95 text-slate-900 border border-slate-900/10 shadow-xl">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-slate-900/10">
+            <div className="flex items-center gap-2 min-w-0">
+              <Users className="h-4 w-4 text-violet-600 shrink-0" />
+              <span className="font-display text-sm font-bold text-slate-900 truncate">
+                Room Chat
+              </span>
+              <span className="rounded bg-violet-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-violet-800">
+                {snapshot.multiplayer.roomCode}
+              </span>
+              {!roomChatOpen && unreadRoomMsgs > 0 && (
+                <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
+                  {unreadRoomMsgs}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setRoomChatOpen((v) => !v)}
+              className="rounded-md p-1 text-slate-600 hover:bg-slate-100 cursor-pointer"
+              aria-label={roomChatOpen ? 'Minimize room chat' : 'Expand room chat'}
+            >
+              {roomChatOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronUp className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+
+          {roomChatOpen && (
+            <>
+              {/* Online Room Members with Live Scene Badges */}
+              <div className="flex flex-wrap gap-1.5 px-3 py-2 border-b border-slate-900/10 bg-slate-50/80 max-h-20 overflow-y-auto">
+                {snapshot.multiplayer.players.map((p) => {
+                  const isSelf = p.id === snapshot.multiplayer.localPlayerId;
+                  const dotHex = `#${p.avatar.skinColor.toString(16).padStart(6, '0')}`;
+                  return (
+                    <div
+                      key={p.id}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] border ${
+                        isSelf
+                          ? 'bg-violet-50 border-violet-200 text-violet-950 font-semibold'
+                          : 'bg-white border-slate-200 text-slate-800 font-medium'
+                      }`}
+                    >
+                      <span
+                        className="h-2 w-2 rounded-full shrink-0"
+                        style={{ backgroundColor: dotHex }}
+                      />
+                      <span className="max-w-[84px] truncate">
+                        {p.name}
+                        {isSelf ? ' (You)' : ''}
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        · {LOCATION_LABELS[p.mode]}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Chat History */}
+              <div
+                ref={roomChatScrollRef}
+                className="flex h-44 flex-col gap-2 overflow-y-auto px-3 py-2.5 text-xs"
+              >
+                {snapshot.multiplayer.chatMessages.map((msg) => {
+                  if (msg.system) {
+                    return (
+                      <div key={msg.id} className="text-center text-[11px] font-medium text-slate-500 py-0.5">
+                        {msg.text}
+                      </div>
+                    );
+                  }
+                  const nameHex = `#${msg.skinColor.toString(16).padStart(6, '0')}`;
+                  return (
+                    <div key={msg.id} className="leading-snug">
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold" style={{ color: nameHex }}>
+                          {msg.senderName}
+                        </span>
+                        <span className="tabular-nums text-slate-400">{msg.time}</span>
+                      </div>
+                      <p className="mt-0.5 text-slate-800 break-words">{msg.text}</p>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Send Chat Message */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!roomChatInput.trim()) return;
+                  engine?.sendRoomChat(roomChatInput);
+                  setRoomChatInput('');
+                }}
+                className="flex items-center gap-1.5 border-t border-slate-900/10 p-2"
+              >
+                <input
+                  type="text"
+                  maxLength={180}
+                  value={roomChatInput}
+                  onChange={(e) => setRoomChatInput(e.target.value)}
+                  placeholder="Say hi to your room..."
+                  className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 placeholder:text-slate-400 focus:border-violet-500 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={!roomChatInput.trim()}
+                  className="inline-flex items-center justify-center rounded-lg bg-violet-600 p-1.5 text-white hover:bg-violet-700 disabled:opacity-45 cursor-pointer"
+                  aria-label="Send message"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                </button>
+              </form>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Bottom-Right Circular 2D Mini-Map (shown when outside in the Village without entering any building) */}
       {snapshot.mode === 'town' && (
         <VillageMiniMap
           playerPos={snapshot.playerTownPos}
           pois={snapshot.villagePois}
+          remotePlayers={snapshot.multiplayer.players}
+          localPlayerId={snapshot.multiplayer.localPlayerId}
         />
       )}
     </div>

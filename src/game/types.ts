@@ -195,6 +195,72 @@ export type PairSymbol =
   | 'clock'
   | 'peek';
 
+export type MultiplayerPlayMode = 'solo' | 'room';
+
+export type CakeSyncAction =
+  | 'setDifficulty'
+  | 'toggleFreeBake'
+  | 'selectStation'
+  | 'moveNext'
+  | 'toggleConveyor'
+  | 'applyShape'
+  | 'applyBatter'
+  | 'applyTiers'
+  | 'applyIcing'
+  | 'applyPattern'
+  | 'applyTopping'
+  | 'applyTopper'
+  | 'applyCard'
+  | 'setText'
+  | 'resetPlate'
+  | 'deliverSuccess'
+  | 'deliverFail'
+  | 'newOrder';
+
+export interface SharedCakeSnapshot {
+  difficulty: Difficulty;
+  freeBake: boolean;
+  target: CakeSpec;
+  current: Partial<CakeSpec>;
+  activeStation: number;
+  conveyorRunning: boolean;
+  cakesCompleted: number;
+  mistakes: number;
+  seq: number;
+}
+
+export interface RemotePlayerInfo {
+  id: string;
+  name: string;
+  avatar: AvatarSpec;
+  mode: GameMode;
+  x: number;
+  z: number;
+  yaw: number;
+  moving: boolean;
+}
+
+export interface RoomChatMsg {
+  id: string;
+  playerId: string;
+  senderName: string;
+  skinColor: number;
+  text: string;
+  time: string;
+  system?: boolean;
+}
+
+export interface MultiplayerHudState {
+  playMode: MultiplayerPlayMode;
+  status: 'idle' | 'connecting' | 'connected' | 'error';
+  roomCode: string | null;
+  localPlayerId: string | null;
+  error: string | null;
+  players: RemotePlayerInfo[];
+  chatMessages: RoomChatMsg[];
+  coopNotice: string | null;
+}
+
 export interface GameHudSnapshot {
   mode: GameMode;
   difficulty: Difficulty;
@@ -206,6 +272,7 @@ export interface GameHudSnapshot {
   bookBagIds: string[];
   basket: BasketInventory;
   mouseLookEnabled: boolean;
+  nightMode: boolean;
   avatar: AvatarSpec;
   hoveredBuilding: BuildingMode | null;
   nearbyBuilding: BuildingMode | null;
@@ -216,4 +283,5 @@ export interface GameHudSnapshot {
   cakes: CakesHudState;
   bookshop: BookShopHudState;
   exchange: ExchangeHudState;
+  multiplayer: MultiplayerHudState;
 }

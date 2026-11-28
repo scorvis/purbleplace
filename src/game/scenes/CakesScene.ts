@@ -47,9 +47,11 @@ import type {
   CakeShape,
   CakesHudState,
   CakeSpec,
+  CakeSyncAction,
   CakeTopper,
   CakeTopping,
   Difficulty,
+  SharedCakeSnapshot,
 } from '../types';
 
 const SHAPES: CakeShape[] = ['round', 'square', 'heart', 'star', 'hexagon'];
@@ -168,6 +170,7 @@ export class CakesScene {
   private chatMsgId = 1;
   private chatCursor = 0;
   private ambienceTimer = 4.5;
+  private chatterTimer = 1.6;
   private readyForSpeechAudio = false;
 
   // Delivery & Dustbin animations
@@ -191,6 +194,9 @@ export class CakesScene {
   private onCoinsEarned?: (coins: number) => void;
   private onHandPickup?: (category: CakeOptionCategory, value: string) => void;
   private onExitToVillage?: () => void;
+  private onCoopCakeAction?: (action: CakeSyncAction, payload: Record<string, unknown>) => void;
+  private applyingRemoteSync = false;
+  private remoteTriggeredDelivery = false;
 
   constructor(
     maxAnisotropy: number,
@@ -198,13 +204,15 @@ export class CakesScene {
     onPointsEarned: (pts: number) => void,
     onHandPickup?: (category: CakeOptionCategory, value: string) => void,
     onExitToVillage?: () => void,
-    onCoinsEarned?: (coins: number) => void
+    onCoinsEarned?: (coins: number) => void,
+    onCoopCakeAction?: (action: CakeSyncAction, payload: Record<string, unknown>) => void
   ) {
     this.onStateChange = onStateChange;
     this.onPointsEarned = onPointsEarned;
     this.onHandPickup = onHandPickup;
     this.onExitToVillage = onExitToVillage;
     this.onCoinsEarned = onCoinsEarned;
+    this.onCoopCakeAction = onCoopCakeAction;
 
     const woodTex = createWoodGrainTexture(maxAnisotropy, '#9a6544');
     const darkWoodTex = createWoodGrainTexture(maxAnisotropy, '#6a4026');
@@ -1713,9 +1721,198 @@ export class CakesScene {
     };
   }
 
+  private emitCoop(action: CakeSyncAction, payload: Record<string, unknown> = {}) {
+    if (!this.applyingRemoteSync) {
+      this.onCoopCakeAction?.(action, payload);
+    }
+  }
+
+  public getSharedSnapshot(): SharedCakeSnapshot {
+    return {
+      difficulty: this.difficulty,
+      freeBake: this.state.freeBake,
+      target: { ...this.state.target },
+      current: { ...this.state.current },
+      activeStation: this.state.activeStation,
+      conveyorRunning: this.state.conveyorRunning,
+      cakesCompleted: this.state.cakesCompleted,
+      mistakes: this.state.mistakes,
+      seq: 0,
+    };
+  }
+
+  public applySharedSnapshot(snap: SharedCakeSnapshot) {
+    this.applyingRemoteSync = true;
+    try {
+      this.difficulty = snap.difficulty;
+      this.state.freeBake = snap.freeBake;
+      this.state.target = { ...snap.target };
+      this.state.current = { ...snap.current };
+      this.state.activeStation = Math.max(0, Math.min(6, snap.activeStation));
+      this.state.conveyorRunning = snap.conveyorRunning;
+      this.state.cakesCompleted = snap.cakesCompleted;
+      this.state.mistakes = snap.mistakes;
+      this.targetPlateX = STATION_X[this.state.activeStation];
+      this.plateX = this.targetPlateX;
+      this.rebuildOrderCake();
+      this.rebuildPlayerCake();
+      this.onStateChange();
+    } finally {
+      this.applyingRemoteSync = false;
+    }
+  }
+
+  public applyRemoteCakeAction(
+    action: CakeSyncAction,
+    payload: Record<string, unknown>,
+    actorName: string,
+    sharedCake?: SharedCakeSnapshot
+  ) {
+    this.applyingRemoteSync = true;
+    try {
+      switch (action) {
+        case 'setDifficulty':
+          if (sharedCake) {
+            this.applySharedSnapshot(sharedCake);
+          } else if (payload.difficulty) {
+            this.setDifficulty(payload.difficulty as Difficulty);
+          }
+          this.state.feedback = `${actorName} switched bakery difficulty to ${this.difficulty}.`;
+          break;
+        case 'toggleFreeBake':
+          this.state.freeBake = Boolean(payload.freeBake);
+          this.state.feedback = `${actorName} turned Free Bake ${this.state.freeBake ? 'ON' : 'OFF'}.`;
+          break;
+        case 'selectStation':
+          this.selectStation(Number(payload.index ?? 0), false);
+          break;
+        case 'moveNext':
+          this.moveConveyorNext();
+          this.state.feedback = `${actorName} moved the conveyor plate forward.`;
+          break;
+        case 'toggleConveyor':
+          this.state.conveyorRunning = Boolean(payload.conveyorRunning);
+          this.state.feedback = `${actorName} ${this.state.conveyorRunning ? 'started' : 'paused'} the conveyor belt.`;
+          break;
+        case 'applyShape':
+          this.applyShape(payload.shape as CakeShape);
+          this.state.feedback = `${actorName} placed a ${String(payload.shape)} cake pan!`;
+          sound.pop();
+          break;
+        case 'applyBatter':
+          this.applyBatter(payload.batter as CakeBatter);
+          this.state.feedback = `${actorName} poured ${String(payload.batter)} batter!`;
+          sound.pop();
+          break;
+        case 'applyTiers':
+          this.applyTiers(((Number(payload.tiers) as 1 | 2 | 3) || 1));
+          this.state.feedback = `${actorName} set ${String(payload.tiers)} tier(s)!`;
+          sound.pop();
+          break;
+        case 'applyIcing':
+          this.applyIcing(payload.icing as CakeIcing);
+          this.state.feedback = `${actorName} frosted ${String(payload.icing)} cream!`;
+          sound.pop();
+          break;
+        case 'applyPattern':
+          this.applyPattern(payload.pattern as CakePattern);
+          this.state.feedback = `${actorName} piped ${String(payload.pattern)} pattern!`;
+          sound.pop();
+          break;
+        case 'applyTopping':
+          this.applyTopping(payload.topping as CakeTopping);
+          this.state.feedback = `${actorName} added ${String(payload.topping)}!`;
+          sound.pop();
+          break;
+        case 'applyTopper':
+          this.applyTopper(payload.topper as CakeTopper);
+          this.state.feedback = `${actorName} placed a ${String(payload.topper)} topper!`;
+          sound.pop();
+          break;
+        case 'applyCard':
+          this.applyCakeCard(payload.card as CakeCardType);
+          this.state.feedback = `${actorName} added a ${String(payload.card)} card!`;
+          sound.pop();
+          break;
+        case 'setText':
+          this.setCakeText(String(payload.text ?? ''));
+          this.state.feedback = `${actorName} piped "${String(payload.text ?? '')}" on the cake!`;
+          break;
+        case 'resetPlate':
+          this.resetPlate();
+          this.state.feedback = `${actorName} cleared the cake plate.`;
+          break;
+        case 'deliverSuccess': {
+          const pts = typeof payload.pts === 'number' ? payload.pts : 85;
+          const coinsEarned = typeof payload.coinsEarned === 'number' ? payload.coinsEarned : 20;
+          sound.win();
+          sound.coinEarn();
+          this.state.cakesCompleted += 1;
+          this.chefExcite = 1.4;
+          this.state.feedback = `Co-op Bake! ${actorName} delivered the cake (+${pts} pts, +${coinsEarned} coins)!`;
+          this.state.feedbackType = 'success';
+          this.state.animatingDelivery = 'gift';
+          this.deliveryMode = 'gift';
+          this.deliveryAnimTimer = 0;
+          this.remoteTriggeredDelivery = true;
+          if (!this.giftBoxMesh) {
+            this.giftBoxMesh = buildGiftWrappedCake(0xec4899);
+            this.giftBoxMesh.position.set(STATION_X[6], 3.4, BELT_Z);
+            this.root.add(this.giftBoxMesh);
+          }
+          this.onPointsEarned(pts);
+          this.onCoinsEarned?.(coinsEarned);
+          break;
+        }
+        case 'deliverFail':
+          sound.error();
+          this.state.mistakes += 1;
+          this.state.feedback = `${actorName} tried delivering — tossed into the dustbin!`;
+          this.state.feedbackType = 'error';
+          this.state.animatingDelivery = 'trash';
+          this.deliveryMode = 'trash';
+          this.deliveryAnimTimer = 0;
+          this.remoteTriggeredDelivery = true;
+          this.targetDustbinLidOpen = 1;
+          if (!this.trashArcCake) {
+            this.trashArcCake = buildCakeMesh(this.state.current, false);
+            this.trashArcCake.position.set(STATION_X[6], 1.65, BELT_Z);
+            this.root.add(this.trashArcCake);
+          }
+          if (this.playerCakeMesh) this.playerCakeMesh.visible = false;
+          break;
+        case 'newOrder':
+          if (payload.target && typeof payload.target === 'object') {
+            this.state.target = { ...(payload.target as CakeSpec) };
+            this.state.current = {
+              tiers: this.state.target.tiers,
+              pattern: 'solid',
+              cakeCard: 'none',
+              cakeText: '',
+            };
+            this.state.activeStation = 0;
+            this.state.animatingDelivery = 'none';
+            this.targetPlateX = STATION_X[0];
+            this.rebuildOrderCake();
+            this.rebuildPlayerCake();
+          }
+          break;
+      }
+      this.onStateChange();
+    } finally {
+      this.applyingRemoteSync = false;
+    }
+  }
+
   public setDifficulty(diff: Difficulty) {
     this.difficulty = diff;
-    this.startNewOrder(true);
+    this.applyingRemoteSync = true;
+    try {
+      this.startNewOrder(true);
+    } finally {
+      this.applyingRemoteSync = false;
+    }
+    this.emitCoop('setDifficulty', { difficulty: diff, target: this.state.target });
   }
 
   public toggleFreeBake() {
@@ -1725,6 +1922,7 @@ export class CakesScene {
       ? 'Free Bake Mode ON! Design any multi-tier cake, pattern, card & piped name!'
       : 'Order Mode ON! Match the Target Cake on the left marble pedestal.';
     this.state.feedbackType = 'neutral';
+    this.emitCoop('toggleFreeBake', { freeBake: this.state.freeBake });
     this.onStateChange();
   }
 
@@ -1757,6 +1955,7 @@ export class CakesScene {
     this.targetPlateX = STATION_X[0];
     this.rebuildOrderCake();
     this.rebuildPlayerCake();
+    this.emitCoop('newOrder', { target: this.state.target });
     this.onStateChange();
   }
 
@@ -1832,13 +2031,14 @@ export class CakesScene {
         : 'Conveyor belt stopped so you can inspect your cake!',
       tone: 'neutral',
     };
+    this.emitCoop('toggleConveyor', { conveyorRunning: this.state.conveyorRunning });
     this.onStateChange();
   }
 
   public moveConveyorNext() {
     this.state.conveyorRunning = true;
     const next = (this.state.activeStation + 1) % 7;
-    this.selectStation(next);
+    this.selectStation(next, false);
     sound.conveyorStep();
     const stepNames = [
       'Pan Shape',
@@ -1854,92 +2054,102 @@ export class CakesScene {
       text: `Moved plate to Station ${next + 1}: ${stepNames[next]}!`,
       tone: 'neutral',
     };
+    this.emitCoop('moveNext', { activeStation: next });
     this.onStateChange();
   }
 
-  public selectStation(index: number) {
+  public selectStation(index: number, broadcast = true) {
     const clamped = Math.max(0, Math.min(6, index));
     this.state.activeStation = clamped;
     this.targetPlateX = STATION_X[clamped];
+    if (broadcast) this.emitCoop('selectStation', { index: clamped });
     this.onStateChange();
   }
 
   public applyShape(shape: CakeShape) {
-    this.selectStation(0);
+    this.selectStation(0, false);
     this.state.current.shape = shape;
     this.plateBounce = 0.22;
     this.rebuildPlayerCake();
+    this.emitCoop('applyShape', { shape });
     this.onStateChange();
   }
 
   public applyBatter(batter: CakeBatter) {
-    this.selectStation(1);
+    this.selectStation(1, false);
     if (!this.state.current.shape) this.state.current.shape = this.state.target.shape;
     this.state.current.batter = batter;
     this.plateBounce = 0.24;
     this.rebuildPlayerCake();
+    this.emitCoop('applyBatter', { batter });
     this.onStateChange();
   }
 
   public applyTiers(tiers: 1 | 2 | 3) {
-    this.selectStation(1);
+    this.selectStation(1, false);
     this.state.current.tiers = tiers;
     this.plateBounce = 0.2;
     this.rebuildPlayerCake();
+    this.emitCoop('applyTiers', { tiers });
     this.onStateChange();
   }
 
   public applyIcing(icing: CakeIcing) {
-    this.selectStation(2);
+    this.selectStation(2, false);
     if (!this.state.current.shape) this.state.current.shape = this.state.target.shape;
     if (!this.state.current.batter) this.state.current.batter = this.state.target.batter;
     this.state.current.icing = icing;
     this.plateBounce = 0.24;
     this.rebuildPlayerCake();
+    this.emitCoop('applyIcing', { icing });
     this.onStateChange();
   }
 
   public applyPattern(pattern: CakePattern) {
-    this.selectStation(3);
+    this.selectStation(3, false);
     if (!this.state.current.shape) this.state.current.shape = this.state.target.shape;
     if (!this.state.current.batter) this.state.current.batter = this.state.target.batter;
     if (!this.state.current.icing) this.state.current.icing = this.state.target.icing;
     this.state.current.pattern = pattern;
     this.plateBounce = 0.22;
     this.rebuildPlayerCake();
+    this.emitCoop('applyPattern', { pattern });
     this.onStateChange();
   }
 
   public applyTopping(topping: CakeTopping) {
-    this.selectStation(4);
+    this.selectStation(4, false);
     if (!this.state.current.shape) this.state.current.shape = this.state.target.shape;
     if (!this.state.current.batter) this.state.current.batter = this.state.target.batter;
     if (!this.state.current.icing) this.state.current.icing = this.state.target.icing;
     this.state.current.topping = topping;
     this.plateBounce = 0.22;
     this.rebuildPlayerCake();
+    this.emitCoop('applyTopping', { topping });
     this.onStateChange();
   }
 
   public applyTopper(topper: CakeTopper) {
-    this.selectStation(5);
+    this.selectStation(5, false);
     if (!this.state.current.shape) this.state.current.shape = this.state.target.shape;
     if (!this.state.current.batter) this.state.current.batter = this.state.target.batter;
     if (!this.state.current.icing) this.state.current.icing = this.state.target.icing;
     this.state.current.topper = topper;
     this.plateBounce = 0.25;
     this.rebuildPlayerCake();
+    this.emitCoop('applyTopper', { topper });
     this.onStateChange();
   }
 
   public applyCakeCard(card: CakeCardType) {
-    this.selectStation(5);
+    this.selectStation(5, false);
     if (!this.state.current.shape) this.state.current.shape = this.state.target.shape;
     if (!this.state.current.batter) this.state.current.batter = this.state.target.batter;
     if (!this.state.current.icing) this.state.current.icing = this.state.target.icing;
     this.state.current.cakeCard = card;
     this.plateBounce = 0.22;
     this.rebuildPlayerCake();
+    this.emitCoop('applyCard', { card });
     this.onStateChange();
   }
 
@@ -1948,6 +2158,7 @@ export class CakesScene {
     if (this.state.current.shape || this.state.current.batter || this.state.current.icing) {
       this.rebuildPlayerCake();
     }
+    this.emitCoop('setText', { text: this.state.current.cakeText });
     this.onStateChange();
   }
 
@@ -1960,14 +2171,15 @@ export class CakesScene {
     };
     this.state.feedback = 'Plate cleared — ready for a fresh cake!';
     this.state.feedbackType = 'neutral';
-    this.selectStation(0);
+    this.selectStation(0, false);
     this.rebuildPlayerCake();
+    this.emitCoop('resetPlate', {});
     this.onStateChange();
   }
 
   public deliverCake(): number {
     if (this.deliveryMode !== 'none') return 0;
-    this.selectStation(6);
+    this.selectStation(6, false);
     const t = this.state.target;
     const c = this.state.current;
     const currentPattern = c.pattern ?? 'solid';
@@ -2025,12 +2237,14 @@ export class CakesScene {
       this.state.animatingDelivery = 'gift';
       this.deliveryMode = 'gift';
       this.deliveryAnimTimer = 0;
+      this.remoteTriggeredDelivery = false;
 
       this.giftBoxMesh = buildGiftWrappedCake(0xec4899);
       this.giftBoxMesh.position.set(STATION_X[6], 3.4, BELT_Z);
       this.root.add(this.giftBoxMesh);
       this.onPointsEarned(pts);
       this.onCoinsEarned?.(coinsEarned);
+      this.emitCoop('deliverSuccess', { pts, coinsEarned });
       this.onStateChange();
       return pts;
     } else {
@@ -2068,6 +2282,7 @@ export class CakesScene {
       this.state.animatingDelivery = 'trash';
       this.deliveryMode = 'trash';
       this.deliveryAnimTimer = 0;
+      this.remoteTriggeredDelivery = false;
       this.targetDustbinLidOpen = 1;
 
       this.trashArcCake = buildCakeMesh(this.state.current, false);
@@ -2075,6 +2290,7 @@ export class CakesScene {
       this.root.add(this.trashArcCake);
       if (this.playerCakeMesh) this.playerCakeMesh.visible = false;
 
+      this.emitCoop('deliverFail', {});
       this.onStateChange();
       return 0;
     }
@@ -2219,9 +2435,12 @@ export class CakesScene {
     for (const npc of this.npcs) {
       if (npc.seated) {
         const rightArm = npc.group.getObjectByName('rightArm');
+        const leftArm = npc.group.getObjectByName('leftArm');
         const eatWave = Math.sin(elapsed * 3.1 + npc.walkPhase);
         if (rightArm) rightArm.rotation.x = -0.68 + eatWave * 0.24;
-        npc.group.position.y = (npc.baseSeatY ?? 0.54) + Math.sin(elapsed * 2.0 + npc.walkPhase) * 0.015;
+        if (leftArm) leftArm.rotation.x = -0.22 + Math.cos(elapsed * 2.2 + npc.walkPhase) * 0.12;
+        npc.group.position.y = (npc.baseSeatY ?? 0.54) + Math.sin(elapsed * 2.0 + npc.walkPhase) * 0.018;
+        npc.group.rotation.y += Math.sin(elapsed * 0.8 + npc.walkPhase) * delta * 0.14;
         continue;
       }
 
@@ -2234,13 +2453,15 @@ export class CakesScene {
       const rightLeg = npc.group.getObjectByName('rightLeg');
       const leftArm = npc.group.getObjectByName('leftArm');
       const rightArm = npc.group.getObjectByName('rightArm');
+      let stepBounce = 0;
 
       if (npc.pauseTimer > 0) {
         npc.pauseTimer -= delta;
         if (leftLeg) leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, 0, 10, delta);
         if (rightLeg) rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, 0, 10, delta);
-        if (leftArm) leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, 0, 10, delta);
-        if (rightArm) rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, 0, 10, delta);
+        if (leftArm) leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, Math.sin(elapsed * 2.6 + npc.walkPhase) * 0.14, 10, delta);
+        if (rightArm) rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, Math.cos(elapsed * 2.4 + npc.walkPhase) * 0.16, 10, delta);
+        npc.group.rotation.y += Math.sin(elapsed * 1.4 + npc.walkPhase) * delta * 0.3;
       } else if (dist > 0.14) {
         const step = Math.min(dist, npc.speed * delta);
         const prevX = npc.group.position.x;
@@ -2276,6 +2497,7 @@ export class CakesScene {
 
         npc.walkPhase += delta * 11;
         const swing = Math.sin(npc.walkPhase) * 0.52;
+        stepBounce = Math.abs(Math.sin(npc.walkPhase)) * 0.032;
         if (leftLeg) leftLeg.rotation.x = swing;
         if (rightLeg) rightLeg.rotation.x = -swing;
         if (leftArm) leftArm.rotation.x = -swing * 0.65;
@@ -2288,7 +2510,7 @@ export class CakesScene {
       const jumpY =
         npc.name === 'Chef Pip' && this.chefExcite > 0
           ? Math.abs(Math.sin(elapsed * 14)) * 0.25
-          : Math.sin(elapsed * 2.2 + npc.walkPhase) * 0.025;
+          : stepBounce + Math.sin(elapsed * 2.2 + npc.walkPhase) * 0.02;
       npc.group.position.y = jumpY;
       npc.shadowMesh.position.x = npc.group.position.x;
       npc.shadowMesh.position.z = npc.group.position.z;
@@ -2306,11 +2528,22 @@ export class CakesScene {
       this.speechBubble.setOpacity(fade);
     }
 
-    // 4b. Ambient Room Chat Rotation + Subtle Bakery Soundscape
+    // 4b. Ambient Room Chat Rotation + Cozy Bakery Chatter, Espresso Steam & Café Clinks
+    this.chatterTimer -= delta;
+    if (this.chatterTimer <= 0) {
+      this.chatterTimer = 2.1 + Math.random() * 1.9;
+      if (Math.random() < 0.62) {
+        sound.bakeryChatter(0.85);
+      } else {
+        sound.crowdMurmur(0.75);
+      }
+    }
+
     this.ambienceTimer -= delta;
     if (this.ambienceTimer <= 0) {
-      this.ambienceTimer = 7.5 + Math.random() * 5.0;
-      sound.bakeryAmbience(Math.random() > 0.45 ? 'espresso' : 'oven');
+      this.ambienceTimer = 5.2 + Math.random() * 3.8;
+      const roll = Math.random();
+      sound.bakeryAmbience(roll > 0.55 ? 'espresso' : roll > 0.2 ? 'oven' : 'bell');
     }
 
     this.chatTimer += delta;
@@ -2409,7 +2642,18 @@ export class CakesScene {
           this.disposeGroup(this.giftBoxMesh);
           this.giftBoxMesh = null;
           this.deliveryMode = 'none';
-          this.startNewOrder(false);
+          const fromRemote = this.remoteTriggeredDelivery;
+          this.remoteTriggeredDelivery = false;
+          if (fromRemote) {
+            this.applyingRemoteSync = true;
+            try {
+              this.startNewOrder(false);
+            } finally {
+              this.applyingRemoteSync = false;
+            }
+          } else {
+            this.startNewOrder(false);
+          }
         }
       }
     } else if (this.deliveryMode === 'trash' && this.trashArcCake) {
@@ -2429,7 +2673,18 @@ export class CakesScene {
         this.targetDustbinLidOpen = 0;
         this.deliveryMode = 'none';
         this.state.animatingDelivery = 'none';
-        this.resetPlate();
+        const fromRemote = this.remoteTriggeredDelivery;
+        this.remoteTriggeredDelivery = false;
+        if (fromRemote) {
+          this.applyingRemoteSync = true;
+          try {
+            this.resetPlate();
+          } finally {
+            this.applyingRemoteSync = false;
+          }
+        } else {
+          this.resetPlate();
+        }
       }
     }
 

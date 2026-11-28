@@ -95,6 +95,8 @@ export class ExchangeScene {
   private bubbleTimer = 5.5;
 
   private produceDisplays: ProduceSlotDisplay[] = [];
+  private produceProps: { itemId: FarmItemId; mesh: THREE.Object3D; baseY: number; carried: boolean }[] = [];
+  private soundAmbienceTimer = 4.2;
   private sellAllPlaqueTex!: THREE.CanvasTexture;
   private sellAllPlaqueCtx!: CanvasRenderingContext2D;
 
@@ -260,7 +262,7 @@ export class ExchangeScene {
       new THREE.MeshStandardMaterial({ map: this.sellAllPlaqueTex, roughness: 0.35 })
     );
     sellAllSign.position.set(0, 0.82, -3.35);
-    sellAllSign.layers.set(1);
+    sellAllSign.layers.enable(1);
     sellAllSign.userData.exchangeAction = 'sellAllFarm';
     sellAllSign.userData.hoverLabel = 'Press [E] or Click to Sell ALL Carried Farm Produce!';
     this.root.add(sellAllSign);
@@ -291,7 +293,7 @@ export class ExchangeScene {
     this.floatingCoin = new THREE.Mesh(new THREE.CylinderGeometry(0.58, 0.58, 0.14, 24), goldMat);
     this.floatingCoin.rotation.x = Math.PI / 2;
     this.floatingCoin.position.set(0, 2.65, -4.1);
-    this.floatingCoin.layers.set(1);
+    this.floatingCoin.layers.enable(1);
     this.floatingCoin.userData.exchangeAction = 'redeemPoints';
     this.floatingCoin.userData.hoverLabel = 'Click Gold Emblem: Mint 100 Bakery Pts -> +10 Coins';
     this.root.add(this.floatingCoin);
@@ -373,6 +375,12 @@ export class ExchangeScene {
         prop.position.set(side * -0.68, shelfY - 0.14, 0.16);
         prop.scale.setScalar(1.22);
         rack.add(prop);
+        this.produceProps.push({
+          itemId: entry.id,
+          mesh: prop,
+          baseY: shelfY - 0.14,
+          carried: false,
+        });
 
         // Live 3D Plaque showing Name, Market Price, & Player Carried Qty
         const { tex, ctx } = createExchangeItemPlaqueTexture(
@@ -395,7 +403,7 @@ export class ExchangeScene {
           new THREE.MeshStandardMaterial({ map: tex, roughness: 0.35 })
         );
         plaque.position.set(side * 0.32, shelfY + 0.08, -0.11);
-        plaque.layers.set(1);
+        plaque.layers.enable(1);
         plaque.userData.sellFarmId = entry.id;
         plaque.userData.hoverLabel = `Click to Sell ${meta.label} (${meta.marketPrice}c each)`;
         rack.add(plaque);
@@ -435,7 +443,7 @@ export class ExchangeScene {
       new THREE.MeshStandardMaterial({ color: 0x059669, roughness: 0.7 })
     );
     appraisalPad.position.set(6.5, 1.2, 1.4);
-    appraisalPad.layers.set(1);
+    appraisalPad.layers.enable(1);
     appraisalPad.userData.exchangeAction = 'sellBook';
     appraisalPad.userData.hoverLabel = 'Click Appraisal Desk: Sell an Owned Book for Coins';
     this.root.add(appraisalPad);
@@ -446,7 +454,7 @@ export class ExchangeScene {
       new THREE.MeshStandardMaterial({ color: 0xbe123c, roughness: 0.42 })
     );
     bookProp.position.set(6.5, 1.32, 1.4);
-    bookProp.layers.set(1);
+    bookProp.layers.enable(1);
     bookProp.userData.exchangeAction = 'sellBook';
     bookProp.userData.hoverLabel = 'Click Appraisal Desk: Sell an Owned Book for Coins';
     this.root.add(bookProp);
@@ -527,6 +535,9 @@ export class ExchangeScene {
       totalPayout += qty * meta.marketPrice;
       drawExchangeItemPlaque(slot.ctx, meta.label, meta.marketPrice, qty, slot.accentHex);
       slot.tex.needsUpdate = true;
+    }
+    for (const p of this.produceProps) {
+      p.carried = (basket[p.itemId] ?? 0) > 0;
     }
     drawSellAllPlaque(this.sellAllPlaqueCtx, totalItems, totalPayout);
     this.sellAllPlaqueTex.needsUpdate = true;
@@ -710,6 +721,17 @@ export class ExchangeScene {
     if (this.counterRing) {
       const mat = this.counterRing.material as THREE.MeshBasicMaterial;
       mat.opacity = this.state.nearCounter ? 0.92 : 0.42 + Math.sin(elapsed * 3.0) * 0.16;
+      const pulse = this.state.nearCounter ? 1.05 + Math.sin(elapsed * 5.5) * 0.05 : 1.0;
+      this.counterRing.scale.setScalar(pulse);
+    }
+
+    for (const p of this.produceProps) {
+      if (p.carried) {
+        p.mesh.rotation.y += delta * 1.9;
+        p.mesh.position.y = p.baseY + Math.sin(elapsed * 3.2) * 0.035 + 0.04;
+      } else {
+        p.mesh.position.y = THREE.MathUtils.damp(p.mesh.position.y, p.baseY, 10, delta);
+      }
     }
 
     if (this.floatingCoin) {
@@ -730,7 +752,18 @@ export class ExchangeScene {
         if (rArm) rArm.rotation.x = THREE.MathUtils.damp(rArm.rotation.x, 0, 8, delta);
       }
     }
-    if (this.brokerPenny) this.brokerPenny.position.y = Math.cos(elapsed * 2.1) * 0.02;
+    if (this.brokerPenny) {
+      this.brokerPenny.position.y = Math.cos(elapsed * 2.1) * 0.02;
+      const rArm = this.brokerPenny.getObjectByName('rightArm');
+      if (rArm) rArm.rotation.x = -0.35 + Math.sin(elapsed * 2.8) * 0.14;
+      this.brokerPenny.rotation.y = Math.sin(elapsed * 0.9) * 0.12;
+    }
+
+    this.soundAmbienceTimer -= delta;
+    if (this.soundAmbienceTimer <= 0) {
+      this.soundAmbienceTimer = 5.5 + Math.random() * 4.0;
+      sound.exchangeAmbience(0.75);
+    }
 
     // Animate Gold Coins being counted onto tray then handed across counter to user
     if (this.state.countingCoinsActive) {

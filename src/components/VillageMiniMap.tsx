@@ -1,13 +1,20 @@
 import React, { useState } from 'react';
 import { Compass, Maximize2, Minimize2 } from 'lucide-react';
-import type { VillageMapPoi } from '../game/types';
+import type { RemotePlayerInfo, VillageMapPoi } from '../game/types';
 
 interface VillageMiniMapProps {
   playerPos: { x: number; z: number; yaw: number };
   pois: VillageMapPoi[];
+  remotePlayers?: RemotePlayerInfo[];
+  localPlayerId?: string | null;
 }
 
-export const VillageMiniMap: React.FC<VillageMiniMapProps> = ({ playerPos, pois }) => {
+export const VillageMiniMap: React.FC<VillageMiniMapProps> = ({
+  playerPos,
+  pois,
+  remotePlayers = [],
+  localPlayerId = null,
+}) => {
   const [fullView, setFullView] = useState(false);
   const [hoveredPoi, setHoveredPoi] = useState<VillageMapPoi | null>(null);
 
@@ -311,6 +318,42 @@ export const VillageMiniMap: React.FC<VillageMiniMapProps> = ({ playerPos, pois 
                 </g>
               );
             })}
+
+            {/* Live Remote Room Friends in the Village */}
+            {remotePlayers
+              .filter((rp) => rp.id !== localPlayerId && rp.mode === 'town')
+              .map((rp) => {
+                const p = toSvg(rp.x, rp.z);
+                const distFromCenter = Math.hypot(p.x - half, p.y - half);
+                if (distFromCenter > half - 4) return null;
+                const col = `#${rp.avatar.skinColor.toString(16).padStart(6, '0')}`;
+                return (
+                  <g key={rp.id} transform={`translate(${p.x}, ${p.y})`}>
+                    <circle
+                      cx={0}
+                      cy={0}
+                      r={4.2}
+                      fill={col}
+                      stroke="#ffffff"
+                      strokeWidth={1.6}
+                    />
+                    <text
+                      x={0}
+                      y={-6.5}
+                      textAnchor="middle"
+                      fontSize={7.6}
+                      fontWeight={700}
+                      fill="#0f172a"
+                      stroke="#ffffff"
+                      strokeWidth={2.2}
+                      paintOrder="stroke"
+                      style={{ pointerEvents: 'none' }}
+                    >
+                      {rp.name}
+                    </text>
+                  </g>
+                );
+              })}
 
             {/* Live Player Arrow + View Cone */}
             <g transform={`translate(${playerSvg.x}, ${playerSvg.y}) rotate(${headingDeg})`}>

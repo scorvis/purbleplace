@@ -29,6 +29,7 @@ import {
   buildPropellerPlane,
   buildPurbleCharacter,
   buildRailwaySignal,
+  buildSerialLightStrand,
   buildSocialGatheringHall,
   buildStreetHydrant,
   buildStylizedTree,
@@ -46,17 +47,16 @@ import {
 } from '../models';
 import { sound } from '../sound';
 import {
-  createAirfieldApronTexture,
   createBakeryFacadeSignTexture,
+  createBrownCheckedGroundTexture,
   createCobblestoneTexture,
   createGrassTexture,
   createHouseNameplateTexture,
   createMenuBoardTexture,
   createRadialShadowTexture,
   createRoadTexture,
-  createSoilLoamTexture,
+  createSoftGlowTexture,
   createStripedTexture,
-  createTiledPlazaTexture,
   createVillageBuildingSignTexture,
 } from '../textures';
 import type {
@@ -93,9 +93,11 @@ interface VillageWalker {
 
 interface RingVehicleRig {
   group: THREE.Group;
+  kind: 'van' | 'bus' | 'icecream';
   radius: number;
   angle: number;
   speed: number;
+  wheels: THREE.Object3D[];
 }
 
 interface PlaneRig {
@@ -139,6 +141,8 @@ interface FarmPlotRuntime {
 }
 
 const _moveVec = new THREE.Vector3();
+const _nightCol = new THREE.Color();
+const _nightColB = new THREE.Color();
 
 export const FARM_MARKET_PRICES: Record<FarmItemId, { label: string; farmPrice: number; marketPrice: number }> = {
   corn: { label: 'Sweet Corn', farmPrice: 4, marketPrice: 10 },
@@ -158,14 +162,54 @@ export class TownScene {
 
   private plazaFloor!: THREE.Mesh;
   private meadowFloor!: THREE.Mesh;
+  private outerGrassFloor!: THREE.Mesh;
+  private farmGrassFloor!: THREE.Mesh;
+  private roadMat!: THREE.MeshStandardMaterial;
+  private plazaMat!: THREE.MeshStandardMaterial;
+  private groundMat!: THREE.MeshStandardMaterial;
+  private grassMat!: THREE.MeshStandardMaterial;
+  private fountainWaterMat!: THREE.MeshPhysicalMaterial;
+  private cloudMat!: THREE.MeshStandardMaterial;
+  private ambulanceGroup: THREE.Group | null = null;
+  private towerBeaconMesh: THREE.Mesh | null = null;
+  private nightSkyGroup = new THREE.Group();
+  private starMat!: THREE.PointsMaterial;
+  private moonMat!: THREE.MeshBasicMaterial;
+  private moonHalo!: THREE.Sprite;
+  private lampPosts: {
+    x: number;
+    z: number;
+    glassMat: THREE.MeshStandardMaterial;
+    halo: THREE.Sprite;
+    groundPool: THREE.Mesh;
+  }[] = [];
+  private lampPointPool: THREE.PointLight[] = [];
+  private festiveLights: { light: THREE.PointLight; maxIntensity: number }[] = [];
+  private rovingHeadlightSpots: { spot: THREE.SpotLight; target: THREE.Object3D }[] = [];
+  private serialBulbs: { mat: THREE.MeshStandardMaterial; colorHex: number; phase: number }[] = [];
+  private serialHalos: { sprite: THREE.Sprite; phase: number }[] = [];
+  private nightWindows: { mat: THREE.MeshStandardMaterial; dayEmissive: number; nightEmissive: number }[] = [];
+  private nightGlows: { mat: THREE.MeshStandardMaterial; dayEmissive: number; nightEmissive: number }[] = [];
+  private headlightLenses: THREE.MeshStandardMaterial[] = [];
+  private taillightLenses: THREE.MeshStandardMaterial[] = [];
+  private headlightRigs: THREE.Object3D[] = [];
+  private waterGlints: { mesh: THREE.Mesh; baseScale: number; phase: number }[] = [];
+  private serialFloorPools: { mesh: THREE.Mesh; phase: number; baseOpacity: number }[] = [];
+  private runwayLights: THREE.MeshStandardMaterial[] = [];
   private clouds: THREE.Group[] = [];
   private walkers: VillageWalker[] = [];
   private ringVehicles: RingVehicleRig[] = [];
   private planes: PlaneRig[] = [];
   private mailCart: THREE.Group | null = null;
+  private mailCartWheels: THREE.Object3D[] = [];
   private mailCartProgress = 0;
   private trainGroup: THREE.Group | null = null;
+  private trainWheels: THREE.Object3D[] = [];
+  private trainSmokePuffs: THREE.Mesh[] = [];
   private trainX = -78;
+  private bakerySmokePuffs: THREE.Mesh[] = [];
+  private fountainSpout: THREE.Mesh | null = null;
+  private fountainRipple: THREE.Mesh | null = null;
   private roundaboutSpinner: THREE.Object3D | null = null;
   private swingPivotA: THREE.Object3D | null = null;
   private swingPivotB: THREE.Object3D | null = null;
@@ -181,10 +225,11 @@ export class TownScene {
   private farmNoticeTimer = 0;
   private wasInFarmZone = false;
 
-  private sfxRoadTimer = 2.0;
-  private sfxTrainTimer = 2.5;
-  private sfxPlaneTimer = 3.5;
-  private sfxFarmTimer = 3.0;
+  private sfxRoadTimer = 1.6;
+  private sfxTrainTimer = 1.4;
+  private sfxPlaneTimer = 2.4;
+  private sfxFarmTimer = 2.4;
+  private sfxCrowdTimer = 3.2;
 
   private outdoorBubble = createSpeechBubbleController(3.15, 1.2);
   private outdoorBubbleTimer = 0;
@@ -220,13 +265,15 @@ export class TownScene {
     this.onEnterRoom = onEnterRoom;
     this.onProximityChange = onProximityChange;
 
+    const CITY_GROUND_RADIUS = 77;
+    const OUTER_MEADOW_RADIUS = 310;
+
+    const groundTex = createBrownCheckedGroundTexture(maxAnisotropy);
+    // Keep exact same tile scale inside radius 77 (154 * 70/540 ~= 20 repeats)
+    groundTex.repeat.set(20, 20);
     const grassTex = createGrassTexture(maxAnisotropy);
+    grassTex.repeat.set(66, 66);
     const cobbleTex = createCobblestoneTexture(maxAnisotropy);
-    const warmTileTex = createTiledPlazaTexture(maxAnisotropy, '#ede2d0', '#d8c5a8', '#8d7b66', 6, 4);
-    const hospitalTileTex = createTiledPlazaTexture(maxAnisotropy, '#e2e8f0', '#cbd5e1', '#64748b', 6, 3);
-    const parkTileTex = createTiledPlazaTexture(maxAnisotropy, '#fef3c7', '#fde68a', '#b45309', 6, 3);
-    const soilTex = createSoilLoamTexture(maxAnisotropy);
-    const apronTex = createAirfieldApronTexture(maxAnisotropy);
     const roadTex = createRoadTexture(maxAnisotropy);
     const menuTex = createMenuBoardTexture(maxAnisotropy);
     const facadeSignTex = createBakeryFacadeSignTexture(maxAnisotropy);
@@ -280,13 +327,9 @@ export class TownScene {
     const exchangeAwningTex = createStripedTexture(maxAnisotropy, '#1e293b', '#fbbf24', 8, 2);
     const shadowTex = createRadialShadowTexture();
     this.disposables.push(
+      groundTex,
       grassTex,
       cobbleTex,
-      warmTileTex,
-      hospitalTileTex,
-      parkTileTex,
-      soilTex,
-      apronTex,
       roadTex,
       menuTex,
       facadeSignTex,
@@ -312,88 +355,137 @@ export class TownScene {
         })
       );
       sh.rotation.x = -Math.PI / 2;
-      sh.position.set(x, 0.015, z);
+      sh.position.set(x, Math.hypot(x, z) < 15.2 ? 0.032 : 0.012, z);
       this.root.add(sh);
     };
 
-    // Wide rolling outdoor meadow (varied lush grass)
-    const meadow = new THREE.Mesh(
-      new THREE.CircleGeometry(155, 64),
-      new THREE.MeshStandardMaterial({ map: grassTex, roughness: 0.92, metalness: 0.0 })
+    // Existing warm brown wooden-checked ground kept strictly inside the city/village/farm radius
+    this.groundMat = new THREE.MeshStandardMaterial({
+      map: groundTex,
+      roughness: 0.94,
+      metalness: 0.0,
+      envMapIntensity: 0.06,
+    });
+    const flatGround = new THREE.Mesh(
+      new THREE.CircleGeometry(CITY_GROUND_RADIUS, 128),
+      this.groundMat
     );
-    meadow.rotation.x = -Math.PI / 2;
-    meadow.position.y = -0.04;
-    meadow.receiveShadow = true;
-    meadow.layers.set(1);
-    meadow.userData.walkSurface = true;
-    this.meadowFloor = meadow;
-    this.root.add(meadow);
+    flatGround.rotation.x = -Math.PI / 2;
+    flatGround.position.y = 0;
+    flatGround.receiveShadow = true;
+    flatGround.layers.enable(1);
+    flatGround.userData.walkSurface = true;
+    this.meadowFloor = flatGround;
+    this.root.add(flatGround);
 
-    // Distinct District Ground Textures (Tiled Courtyards, Farm Soil Loam, Airfield Apron)
-    const addDistrictGround = (
-      w: number,
-      d: number,
-      x: number,
-      y: number,
-      z: number,
-      tex: THREE.Texture,
-      roughness = 0.78
-    ) => {
-      const mesh = new THREE.Mesh(
-        new THREE.PlaneGeometry(w, d),
-        new THREE.MeshStandardMaterial({ map: tex, roughness, metalness: 0.03 })
-      );
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(x, y, z);
-      mesh.receiveShadow = true;
-      this.root.add(mesh);
-    };
+    // Lush green grass countryside beyond the city/village boundary
+    this.grassMat = new THREE.MeshStandardMaterial({
+      map: grassTex,
+      roughness: 0.95,
+      metalness: 0.0,
+      envMapIntensity: 0.06,
+    });
+    const outerGrass = new THREE.Mesh(
+      new THREE.RingGeometry(CITY_GROUND_RADIUS, OUTER_MEADOW_RADIUS, 128, 1),
+      this.grassMat
+    );
+    outerGrass.rotation.x = -Math.PI / 2;
+    outerGrass.position.y = 0;
+    outerGrass.receiveShadow = true;
+    outerGrass.layers.enable(1);
+    outerGrass.userData.walkSurface = true;
+    this.outerGrassFloor = outerGrass;
+    this.root.add(outerGrass);
 
-    // Dark plowed loam soil field across Purble Valley Farm
-    addDistrictGround(35, 29, -56.5, -0.018, 14.5, soilTex, 0.94);
-    // Cool slate-tiled Hospital courtyard
-    addDistrictGround(11.5, 10.5, 21.8, -0.014, -19.8, hospitalTileTex, 0.68);
-    // Golden sandstone tiled Children's Park play deck
-    addDistrictGround(13.8, 12.6, 21.0, -0.015, 20.6, parkTileTex, 0.72);
-    // Concrete Airfield apron pad
-    addDistrictGround(11.5, 9.5, -23.5, -0.012, -20.5, apronTex, 0.8);
-    // Warm terracotta tiled Market Corner & Station Forecourt
-    addDistrictGround(10.0, 9.8, -13.4, -0.012, 11.0, warmTileTex, 0.74);
-    addDistrictGround(14.5, 6.2, 0, -0.012, -47.6, hospitalTileTex, 0.72);
+    // Lush green grass pasture across the entire western farm & horse paddock
+    const farmNorthZ = -14.5;
+    const farmSouthZ = 32.0;
+    const farmWestNorthX = -Math.sqrt(CITY_GROUND_RADIUS * CITY_GROUND_RADIUS - farmNorthZ * farmNorthZ);
+    const farmWestSouthX = -Math.sqrt(CITY_GROUND_RADIUS * CITY_GROUND_RADIUS - farmSouthZ * farmSouthZ);
+    const farmThetaStart = Math.atan2(-farmNorthZ, farmWestNorthX);
+    const farmThetaEnd = Math.PI * 2 + Math.atan2(-farmSouthZ, farmWestSouthX);
 
-    // Paved Village Road Network: Inner Ring, Outer Boulevard Ring, N-S Ave & E-W Blvd
+    const farmShape = new THREE.Shape();
+    farmShape.moveTo(-56.5, -farmNorthZ);
+    farmShape.lineTo(farmWestNorthX, -farmNorthZ);
+    farmShape.absarc(0, 0, CITY_GROUND_RADIUS, farmThetaStart, farmThetaEnd, false);
+    farmShape.lineTo(-43.5, -farmSouthZ);
+    farmShape.quadraticCurveTo(-41.5, -farmSouthZ, -41.5, -farmSouthZ + 2.0);
+    farmShape.lineTo(-41.5, -3.8);
+    farmShape.quadraticCurveTo(-41.5, -1.8, -43.5, -1.8);
+    farmShape.lineTo(-52.5, -1.8);
+    farmShape.quadraticCurveTo(-54.5, -1.8, -54.5, 0.2);
+    farmShape.lineTo(-54.5, -farmNorthZ - 2.0);
+    farmShape.quadraticCurveTo(-54.5, -farmNorthZ, -56.5, -farmNorthZ);
+    farmShape.closePath();
+
+    const farmGrassGeo = new THREE.ShapeGeometry(farmShape, 48);
+    const farmUv = farmGrassGeo.attributes.uv;
+    for (let i = 0; i < farmUv.count; i++) {
+      const ux = farmUv.getX(i);
+      const uy = farmUv.getY(i);
+      farmUv.setXY(i, ux / (OUTER_MEADOW_RADIUS * 2) + 0.5, uy / (OUTER_MEADOW_RADIUS * 2) + 0.5);
+    }
+    farmUv.needsUpdate = true;
+
+    const farmGrassMat = this.grassMat;
+    const farmGrass = new THREE.Mesh(farmGrassGeo, farmGrassMat);
+    farmGrass.rotation.x = -Math.PI / 2;
+    farmGrass.position.y = 0.005;
+    farmGrass.receiveShadow = true;
+    farmGrass.layers.enable(1);
+    farmGrass.userData.walkSurface = true;
+    this.farmGrassFloor = farmGrass;
+    this.root.add(farmGrass);
+
+    // Clean warm stone border trim marking the city/village perimeter where brown tiles meet outer grass
+    const cityCurbLen = Math.PI * 2 - (farmThetaEnd - farmThetaStart);
+    const cityBorderCurb = new THREE.Mesh(
+      new THREE.RingGeometry(
+        CITY_GROUND_RADIUS - 0.35,
+        CITY_GROUND_RADIUS + 0.35,
+        128,
+        1,
+        farmThetaEnd,
+        cityCurbLen
+      ),
+      new THREE.MeshStandardMaterial({
+        color: 0x8b6f52,
+        roughness: 0.88,
+        metalness: 0.02,
+      })
+    );
+    cityBorderCurb.rotation.x = -Math.PI / 2;
+    cityBorderCurb.position.y = 0.004;
+    cityBorderCurb.receiveShadow = true;
+    this.root.add(cityBorderCurb);
+
+    // Paved Village Road Network flush above flat brown tiled ground
     const roadMat = new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.86, metalness: 0.02 });
+    this.roadMat = roadMat;
     const innerRingRoad = new THREE.Mesh(new THREE.RingGeometry(21.4, 25.0, 72), roadMat);
     innerRingRoad.rotation.x = -Math.PI / 2;
-    innerRingRoad.position.y = -0.006;
+    innerRingRoad.position.y = 0.008;
     innerRingRoad.receiveShadow = true;
     this.root.add(innerRingRoad);
 
     const outerRingRoad = new THREE.Mesh(new THREE.RingGeometry(35.6, 39.2, 72), roadMat);
     outerRingRoad.rotation.x = -Math.PI / 2;
-    outerRingRoad.position.y = -0.007;
+    outerRingRoad.position.y = 0.007;
     outerRingRoad.receiveShadow = true;
     this.root.add(outerRingRoad);
 
     const northSouthAve = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 114), roadMat);
     northSouthAve.rotation.x = -Math.PI / 2;
-    northSouthAve.position.set(0, -0.005, 0);
+    northSouthAve.position.set(0, 0.009, 0);
     northSouthAve.receiveShadow = true;
     this.root.add(northSouthAve);
 
     const eastWestBlvd = new THREE.Mesh(new THREE.PlaneGeometry(138, 3.6), roadMat);
     eastWestBlvd.rotation.x = -Math.PI / 2;
-    eastWestBlvd.position.set(0, -0.004, 0);
+    eastWestBlvd.position.set(0, 0.01, 0);
     eastWestBlvd.receiveShadow = true;
     this.root.add(eastWestBlvd);
-
-    // Dirt Farm Lane branching south-west from the West Boulevard to the Countryside Farm
-    const farmLaneMat = new THREE.MeshStandardMaterial({ color: 0xb68d5c, roughness: 0.94 });
-    const farmLane = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 28), farmLaneMat);
-    farmLane.rotation.x = -Math.PI / 2;
-    farmLane.position.set(-51.5, -0.003, 14.0);
-    farmLane.receiveShadow = true;
-    this.root.add(farmLane);
 
     // Crisp white pedestrian crosswalk stripes at the 4 plaza avenue entrances
     const stripeMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.7 });
@@ -410,35 +502,32 @@ export class TownScene {
           stripeMat
         );
         stripe.rotation.x = -Math.PI / 2;
-        stripe.position.set(cx + (rotated ? 0 : s * 0.62), 0.006, cz + (rotated ? s * 0.62 : 0));
+        stripe.position.set(cx + (rotated ? 0 : s * 0.62), 0.016, cz + (rotated ? s * 0.62 : 0));
         this.root.add(stripe);
       }
     });
 
-    // Spacious Cobblestone Plaza + Outer Terracotta Tiled Promenade Ring
+    // Flat Central Cobblestone Plaza Disk flush on the ground
+    this.plazaMat = new THREE.MeshStandardMaterial({
+      map: cobbleTex,
+      roughness: 0.9,
+      metalness: 0.0,
+      envMapIntensity: 0.12,
+    });
     const plaza = new THREE.Mesh(
-      new THREE.CylinderGeometry(15.2, 15.6, 0.14, 56),
-      new THREE.MeshStandardMaterial({ map: cobbleTex, roughness: 0.85, metalness: 0.02 })
+      new THREE.CylinderGeometry(15.2, 15.3, 0.024, 56),
+      this.plazaMat
     );
-    plaza.position.y = 0.03;
+    plaza.position.y = 0.012;
     plaza.receiveShadow = true;
-    plaza.layers.set(1);
+    plaza.layers.enable(1);
     plaza.userData.walkSurface = true;
     this.plazaFloor = plaza;
     this.root.add(plaza);
 
-    const outerTileRing = new THREE.Mesh(
-      new THREE.RingGeometry(11.6, 15.05, 56),
-      new THREE.MeshStandardMaterial({ map: warmTileTex, roughness: 0.72, metalness: 0.04 })
-    );
-    outerTileRing.rotation.x = -Math.PI / 2;
-    outerTileRing.position.y = 0.104;
-    outerTileRing.receiveShadow = true;
-    this.root.add(outerTileRing);
-
     // 3D Avatar Choosing Welcome Dais at south entrance (z = 8.4)
     const daisGroup = new THREE.Group();
-    daisGroup.position.set(0, 0.1, 8.4);
+    daisGroup.position.set(0, 0.024, 8.4);
     const daisBase = new THREE.Mesh(
       new THREE.CylinderGeometry(1.55, 1.85, 0.24, 28),
       new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.55, metalness: 0.08 })
@@ -466,6 +555,7 @@ export class TownScene {
       metalness: 0.05,
       clearcoat: 0.8,
     });
+    this.fountainWaterMat = waterMat;
     const rim = new THREE.Mesh(new THREE.CylinderGeometry(1.65, 1.8, 0.45, 24), stoneMat);
     rim.position.y = 0.32;
     rim.castShadow = true;
@@ -485,6 +575,35 @@ export class TownScene {
     topBowl.position.y = 1.42;
     topBowl.castShadow = true;
     fountainGroup.add(topBowl);
+
+    const fountainSpout = new THREE.Mesh(
+      new THREE.ConeGeometry(0.24, 0.68, 14),
+      new THREE.MeshPhysicalMaterial({
+        color: 0xa5f3fc,
+        roughness: 0.08,
+        transparent: true,
+        opacity: 0.82,
+      })
+    );
+    fountainSpout.position.y = 1.84;
+    this.fountainSpout = fountainSpout;
+    fountainGroup.add(fountainSpout);
+
+    const fountainRipple = new THREE.Mesh(
+      new THREE.RingGeometry(0.45, 0.62, 24),
+      new THREE.MeshBasicMaterial({
+        color: 0xe0f2fe,
+        transparent: true,
+        opacity: 0.65,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    fountainRipple.rotation.x = -Math.PI / 2;
+    fountainRipple.position.y = 0.59;
+    this.fountainRipple = fountainRipple;
+    fountainGroup.add(fountainRipple);
+
     this.root.add(fountainGroup);
     this.solidCircles.push({ x: 0, z: 0, r: 2.0 });
 
@@ -508,7 +627,7 @@ export class TownScene {
         mode: 'cakes',
         label: 'Comfy Cakes Bakery',
         kind: 'bakery',
-        pos: [-9.0, 0.1, -2.8],
+        pos: [-9.0, 0.024, -2.8],
         rotY: 0.45,
         builder: () => buildTownBuildingCakes(cakesAwningTex, facadeSignTex),
         accent: 0xec4899,
@@ -521,7 +640,7 @@ export class TownScene {
         mode: 'bookshop',
         label: 'Page & Leaf Book Shop',
         kind: 'bookshop',
-        pos: [9.0, 0.1, -2.8],
+        pos: [9.0, 0.024, -2.8],
         rotY: -0.45,
         builder: () => buildTownBuildingBookShop(bookAwningTex, bookShopSignTex),
         accent: 0x059669,
@@ -534,7 +653,7 @@ export class TownScene {
         mode: 'exchange',
         label: 'Purble City Exchange',
         kind: 'exchange',
-        pos: [10.6, 0.1, 7.8],
+        pos: [10.6, 0.024, 7.8],
         rotY: -2.2,
         builder: () => buildTownBuildingExchange(exchangeAwningTex, exchangeSignTex),
         accent: 0xf59e0b,
@@ -561,7 +680,7 @@ export class TownScene {
         })
       );
       shadowPlane.rotation.x = -Math.PI / 2;
-      shadowPlane.position.y = 0.02;
+      shadowPlane.position.y = 0.012;
       bGroup.add(shadowPlane);
 
       const ring = new THREE.Mesh(
@@ -575,9 +694,16 @@ export class TownScene {
         })
       );
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.04;
+      ring.position.y = 0.025;
       ring.name = 'hoverRing';
       bGroup.add(ring);
+
+      if (def.mode === 'cakes') {
+        for (let s = 0; s < 3; s++) {
+          const puff = bGroup.getObjectByName(`bakerySmokePuff_${s}`) as THREE.Mesh | undefined;
+          if (puff) this.bakerySmokePuffs.push(puff);
+        }
+      }
 
       const collider = new THREE.Mesh(
         new THREE.BoxGeometry(5.0, 5.8, 5.0),
@@ -589,9 +715,9 @@ export class TownScene {
       bGroup.add(collider);
 
       const doorstepWorld = def.localDoorstep.clone().applyMatrix4(bGroup.matrixWorld);
-      doorstepWorld.y = 0.1;
+      doorstepWorld.y = 0.02;
       const insideWorld = def.localInside.clone().applyMatrix4(bGroup.matrixWorld);
-      insideWorld.y = 0.1;
+      insideWorld.y = 0.02;
 
       this.root.add(bGroup);
       this.solidCircles.push({ x: def.pos[0], z: def.pos[2], r: def.collisionR });
@@ -628,12 +754,12 @@ export class TownScene {
       })
     );
     this.targetRing.rotation.x = -Math.PI / 2;
-    this.targetRing.position.y = 0.13;
+    this.targetRing.position.y = 0.045;
     this.targetRing.visible = false;
     this.root.add(this.targetRing);
 
     // Avatar holder starts on the Welcome Dais
-    this.avatarHolder.position.set(0, 0.34, 8.4);
+    this.avatarHolder.position.set(0, 0.264, 8.4);
     this.avatarHolder.rotation.y = 0;
     this.root.add(this.avatarHolder);
     this.setAvatar(initialAvatar);
@@ -642,19 +768,19 @@ export class TownScene {
     // Bakery Exterior Patio: 2 Outdoor Café Sets & Sidewalk Chalkboard
     // -------------------------------------------------------------------------
     const outdoorCafe1 = buildOutdoorCafeSet(0xec4899, 0xf472b6);
-    outdoorCafe1.position.set(-12.4, 0.1, 1.3);
+    outdoorCafe1.position.set(-12.4, 0.024, 1.3);
     outdoorCafe1.rotation.y = 0.35;
     this.root.add(outdoorCafe1);
     this.solidCircles.push({ x: -12.4, z: 1.3, r: 1.35 });
 
     const outdoorCafe2 = buildOutdoorCafeSet(0x38bdf8, 0x34d399);
-    outdoorCafe2.position.set(-8.6, 0.1, 3.6);
+    outdoorCafe2.position.set(-8.6, 0.024, 3.6);
     outdoorCafe2.rotation.y = -0.25;
     this.root.add(outdoorCafe2);
     this.solidCircles.push({ x: -8.6, z: 3.6, r: 1.35 });
 
     const boardGroup = new THREE.Group();
-    boardGroup.position.set(-5.3, 0.1, 0.6);
+    boardGroup.position.set(-5.3, 0.024, 0.6);
     boardGroup.rotation.y = 0.55;
     const frameMat = new THREE.MeshStandardMaterial({ color: 0x6f4328, roughness: 0.65 });
     const menuMat = new THREE.MeshStandardMaterial({ map: menuTex, roughness: 0.8 });
@@ -710,6 +836,7 @@ export class TownScene {
     const ambulance = buildHospitalAmbulance();
     ambulance.position.set(26.2, 0.02, -16.6);
     ambulance.rotation.y = -0.82;
+    this.ambulanceGroup = ambulance;
     this.root.add(ambulance);
     addTownShadow(26.2, -16.6, 1.8);
     this.solidCircles.push({ x: 26.2, z: -16.6, r: 1.7 });
@@ -718,6 +845,7 @@ export class TownScene {
     const airfield = buildAirfieldFacility();
     airfield.position.set(-23.5, 0.02, -20.5);
     airfield.rotation.y = 0.65;
+    this.towerBeaconMesh = airfield.getObjectByName('towerBeacon') as THREE.Mesh | null;
     this.root.add(airfield);
     addTownShadow(-23.5, -20.5, 4.2);
     this.solidCircles.push({ x: -23.5, z: -20.5, r: 4.2 });
@@ -742,8 +870,30 @@ export class TownScene {
     );
     runway.rotation.x = -Math.PI / 2;
     runway.rotation.z = -0.65;
-    runway.position.set(-21.2, -0.002, -16.8);
+    runway.position.set(-21.2, 0.008, -16.8);
     this.root.add(runway);
+
+    // Runway Edge Lights along both sides of the runway (glow warmly at night!)
+    const cosRw = Math.cos(0.65);
+    const sinRw = Math.sin(0.65);
+    for (let i = -3; i <= 3; i++) {
+      for (const side of [-1.05, 1.05]) {
+        const lx = i * 1.9;
+        const lz = side;
+        const wx = -21.2 + lx * cosRw - lz * sinRw;
+        const wz = -16.8 + lx * sinRw + lz * cosRw;
+        const rwMat = new THREE.MeshStandardMaterial({
+          color: 0xe2e8f0,
+          emissive: side < 0 ? 0xfbbf24 : 0x38bdf8,
+          emissiveIntensity: 0.08,
+          roughness: 0.25,
+        });
+        const stud = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.08, 8), rwMat);
+        stud.position.set(wx, 0.05, wz);
+        this.root.add(stud);
+        this.runwayLights.push(rwMat);
+      }
+    }
 
     // 2 Flying Propeller Planes circling the Village Sky
     const plane1 = buildPropellerPlane(0xf43f5e);
@@ -806,6 +956,22 @@ export class TownScene {
 
     this.trainGroup = buildVillageTrain();
     this.trainGroup.position.set(this.trainX, 0.12, -44.0);
+    this.trainGroup.traverse((ch) => {
+      if (ch.name === 'trainWheel') this.trainWheels.push(ch);
+    });
+    const trainSmokeMat = new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      roughness: 0.95,
+      transparent: true,
+      opacity: 0.78,
+    });
+    for (let s = 0; s < 5; s++) {
+      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.24 + s * 0.08, 10, 10), trainSmokeMat.clone());
+      puff.userData.phase = s * 0.2;
+      puff.position.set(6.2 - s * 0.7, 2.95 + s * 0.38, 0);
+      this.trainGroup.add(puff);
+      this.trainSmokePuffs.push(puff);
+    }
     this.root.add(this.trainGroup);
 
     // Plaza Directional Signposts, Flower Planters & Street Hydrants for richer City Detailing
@@ -814,7 +980,7 @@ export class TownScene {
       [14.2, -3.4, -0.4],
     ] as const) {
       const sign = buildDirectionalSignpost();
-      sign.position.set(sx, 0.1, sz);
+      sign.position.set(sx, 0.024, sz);
       sign.rotation.y = ry;
       this.root.add(sign);
       addTownShadow(sx, sz, 0.65);
@@ -829,7 +995,7 @@ export class TownScene {
       [5.6, -12.6, -0.2, 0x38bdf8],
     ] as const) {
       const planter = buildPlanterBox(col);
-      planter.position.set(px, 0.1, pz);
+      planter.position.set(px, 0.024, pz);
       planter.rotation.y = ry;
       this.root.add(planter);
       this.solidCircles.push({ x: px, z: pz, r: 0.72 });
@@ -1200,15 +1366,25 @@ export class TownScene {
     // -------------------------------------------------------------------------
     // 6 Road Vehicles (Guaranteed strictly on paved Ring Roads & Boulevard!)
     // -------------------------------------------------------------------------
+    const collectVehicleWheels = (obj: THREE.Object3D): THREE.Object3D[] => {
+      const wheels: THREE.Object3D[] = [];
+      obj.traverse((ch) => {
+        if (ch.name === 'vehicleWheel') wheels.push(ch);
+      });
+      return wheels;
+    };
+
     const vanColors = [0xf472b6, 0x34d399, 0x38bdf8];
     vanColors.forEach((col, i) => {
       const van = buildBakeryDeliveryVan(col);
       this.root.add(van);
       this.ringVehicles.push({
         group: van,
+        kind: 'van',
         radius: 23.2,
         angle: (i * Math.PI * 2) / vanColors.length,
         speed: 0.2,
+        wheels: collectVehicleWheels(van),
       });
     });
 
@@ -1216,42 +1392,47 @@ export class TownScene {
     this.root.add(villageBus);
     this.ringVehicles.push({
       group: villageBus,
+      kind: 'bus',
       radius: 37.4,
       angle: 0.4,
       speed: -0.14,
+      wheels: collectVehicleWheels(villageBus),
     });
 
     const iceCreamTruck = buildIceCreamTruck();
     this.root.add(iceCreamTruck);
     this.ringVehicles.push({
       group: iceCreamTruck,
+      kind: 'icecream',
       radius: 37.4,
       angle: Math.PI + 0.4,
       speed: -0.14,
+      wheels: collectVehicleWheels(iceCreamTruck),
     });
 
     this.mailCart = buildMailCart();
     this.mailCart.position.set(-54, 0.02, 0.9);
     this.mailCart.rotation.y = Math.PI / 2;
+    this.mailCartWheels = collectVehicleWheels(this.mailCart);
     this.root.add(this.mailCart);
 
     // Toys in the Village Square & Children's Park
     const beachBall1 = buildToyBeachBall();
-    beachBall1.position.set(4.5, 0.1, 4.6);
+    beachBall1.position.set(4.5, 0.024, 4.6);
     this.root.add(beachBall1);
-    this.toyBalls.push({ mesh: beachBall1, baseY: 0.1, phase: 0 });
+    this.toyBalls.push({ mesh: beachBall1, baseY: 0.024, phase: 0 });
 
     const beachBall2 = buildToyBeachBall();
-    beachBall2.position.set(19.5, 0.04, 22.8);
+    beachBall2.position.set(19.5, 0.02, 22.8);
     this.root.add(beachBall2);
-    this.toyBalls.push({ mesh: beachBall2, baseY: 0.04, phase: 1.5 });
+    this.toyBalls.push({ mesh: beachBall2, baseY: 0.02, phase: 1.5 });
 
     const blocks1 = buildToyBlocksStack();
-    blocks1.position.set(5.9, 0.1, 5.5);
+    blocks1.position.set(5.9, 0.024, 5.5);
     this.root.add(blocks1);
 
     const blocks2 = buildToyBlocksStack();
-    blocks2.position.set(22.2, 0.04, 21.8);
+    blocks2.position.set(22.2, 0.02, 21.8);
     this.root.add(blocks2);
 
     // -------------------------------------------------------------------------
@@ -1275,7 +1456,7 @@ export class TownScene {
         true,
         isChef
       );
-      char.position.set(waypoints[0][0], 0.1, waypoints[0][1]);
+      char.position.set(waypoints[0][0], 0.02, waypoints[0][1]);
       this.root.add(char);
       this.walkers.push({
         name,
@@ -1317,25 +1498,6 @@ export class TownScene {
     this.outdoorBubble.sprite.position.set(-8.2, 2.2, 2.2);
     this.root.add(this.outdoorBubble.sprite);
 
-    // Natural perimeter: Rolling hills & tree groves (west hills pushed out to x = -96 so Farm is unobstructed)
-    const hillMat = new THREE.MeshStandardMaterial({ color: 0x7bc968, roughness: 0.9 });
-    const hillConfigs = [
-      [-64, -56, 15.0, 5.2],
-      [64, -56, 16.0, 5.5],
-      [0, -68, 18.0, 6.0],
-      [-96, 14, 15.0, 5.0],
-      [-90, -28, 15.0, 5.0],
-      [68, 8, 13.5, 4.4],
-      [0, 66, 16.0, 5.0],
-    ];
-    hillConfigs.forEach(([hx, hz, hr, hh]) => {
-      const hill = new THREE.Mesh(new THREE.SphereGeometry(hr, 24, 16), hillMat);
-      hill.scale.set(1.2, hh / hr, 1.0);
-      hill.position.set(hx, -0.4, hz);
-      hill.receiveShadow = true;
-      this.root.add(hill);
-    });
-
     const treePositions: [number, number, number, number][] = [
       [-14.2, -7.8, 1.15, 0xffb7d5],
       [-14.6, 4.6, 0.95, 0xfff0a5],
@@ -1356,22 +1518,298 @@ export class TownScene {
     ];
     treePositions.forEach(([tx, tz, ts, tint]) => {
       const tree = buildStylizedTree(ts, tint);
-      tree.position.set(tx, -0.02, tz);
+      tree.position.set(tx, 0.0, tz);
       this.root.add(tree);
       this.solidCircles.push({ x: tx, z: tz, r: 0.72 * ts });
     });
 
-    const lampAngles = [-2.55, -1.75, -0.82, 0.82, 1.75, 2.55];
-    lampAngles.forEach((a) => {
-      const lx = Math.sin(a) * 14.0;
-      const lz = Math.cos(a) * 14.0;
+    const glowTex = createSoftGlowTexture(1.0);
+    this.disposables.push(glowTex);
+
+    // 16 Streetlights across Plaza, Avenues, Boulevard, Market, Park, Hospital & Farm
+    const lampPositions: [number, number][] = [
+      ...[-2.55, -1.75, -0.82, 0.82, 1.75, 2.55].map(
+        (a) => [Math.sin(a) * 14.0, Math.cos(a) * 14.0] as [number, number]
+      ),
+      [2.45, 27.5],
+      [-2.45, 27.5],
+      [2.45, -27.5],
+      [-2.45, -27.5],
+      [-27.5, 2.45],
+      [27.5, -2.45],
+      [-17.2, 12.8],
+      [16.8, 17.2],
+      [18.2, -16.8],
+      [-41.5, 4.5],
+    ];
+
+    const groundPoolGeo = new THREE.CircleGeometry(3.8, 24);
+    lampPositions.forEach(([lx, lz]) => {
       const lamp = buildLamppost();
-      lamp.position.set(lx, 0.08, lz);
+      lamp.position.set(lx, 0.024, lz);
       this.root.add(lamp);
       this.solidCircles.push({ x: lx, z: lz, r: 0.45 });
+
+      const glassMesh = lamp.getObjectByName('lampGlass') as THREE.Mesh | undefined;
+      const glassMat = (glassMesh?.material as THREE.MeshStandardMaterial) ??
+        new THREE.MeshStandardMaterial({ color: 0xf1f5f9, emissive: 0xffc857, emissiveIntensity: 0.05 });
+
+      const halo = new THREE.Sprite(
+        new THREE.SpriteMaterial({
+          map: glowTex,
+          color: 0xffd275,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      halo.position.set(lx, 3.06, lz);
+      halo.scale.set(2.9, 2.9, 1);
+      this.root.add(halo);
+
+      const groundPool = new THREE.Mesh(
+        groundPoolGeo,
+        new THREE.MeshBasicMaterial({
+          map: glowTex,
+          color: 0xffc466,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      groundPool.rotation.x = -Math.PI / 2;
+      groundPool.position.set(lx, Math.hypot(lx, lz) < 15.2 ? 0.036 : 0.022, lz);
+      this.root.add(groundPool);
+
+      this.lampPosts.push({ x: lx, z: lz, glassMat, halo, groundPool });
+    });
+
+    // Pooled 6 real PointLights that dynamically track the 6 closest streetlights to camera
+    for (let i = 0; i < 6; i++) {
+      const pl = new THREE.PointLight(0xffc069, 0, 21, 1.5);
+      pl.position.set(0, 3.1, 0);
+      this.root.add(pl);
+      this.lampPointPool.push(pl);
+    }
+
+    // 2 Warm Festive PointLights for Central Fountain Plaza & Social Gathering Square
+    for (const [fx, fy, fz, col, maxI] of [
+      [0, 3.5, 0, 0xffd18c, 4.2],
+      [0, 3.4, -10.8, 0xffb86c, 5.2],
+    ] as const) {
+      const fLight = new THREE.PointLight(col, 0, 22, 1.5);
+      fLight.position.set(fx, fy, fz);
+      this.root.add(fLight);
+      this.festiveLights.push({ light: fLight, maxIntensity: maxI });
+    }
+
+    // 2 Roving Real SpotLights that attach to the 2 nearest moving vehicles at night
+    for (let i = 0; i < 2; i++) {
+      const spot = new THREE.SpotLight(0xfff1c4, 0, 18, Math.PI / 5, 0.55, 1.5);
+      const target = new THREE.Object3D();
+      spot.target = target;
+      this.root.add(spot, target);
+      this.rovingHeadlightSpots.push({ spot, target });
+    }
+
+    // Serial String Lights (Festoon Garlands) draped across Plaza, Café, Market, Social Square, Avenues, Station & Farm!
+    const plazaPts = [-2.55, -1.75, -0.82, 0.82, 1.75, 2.55].map(
+      (a) => new THREE.Vector3(Math.sin(a) * 14.0, 3.08, Math.cos(a) * 14.0)
+    );
+    const serialSpecs: { a: THREE.Vector3; b: THREE.Vector3; sag: number; count: number; palette?: number[] }[] = [
+      // Left & Right Plaza Lamppost Arcs
+      { a: plazaPts[0], b: plazaPts[1], sag: 0.65, count: 11 },
+      { a: plazaPts[1], b: plazaPts[2], sag: 0.72, count: 12 },
+      { a: plazaPts[3], b: plazaPts[4], sag: 0.72, count: 12 },
+      { a: plazaPts[4], b: plazaPts[5], sag: 0.65, count: 11 },
+      // Plaza Overhead Star Canopy crossing above the central fountain
+      { a: new THREE.Vector3(plazaPts[1].x, 3.32, plazaPts[1].z), b: new THREE.Vector3(plazaPts[4].x, 3.32, plazaPts[4].z), sag: 0.52, count: 17 },
+      { a: new THREE.Vector3(plazaPts[2].x, 3.32, plazaPts[2].z), b: new THREE.Vector3(plazaPts[5].x, 3.32, plazaPts[5].z), sag: 0.55, count: 17 },
+      { a: new THREE.Vector3(plazaPts[0].x, 3.32, plazaPts[0].z), b: new THREE.Vector3(plazaPts[3].x, 3.32, plazaPts[3].z), sag: 0.55, count: 17 },
+      // Comfy Cakes Patio & Bookshop Terrace Serial Strands
+      { a: new THREE.Vector3(-12.4, 2.65, 1.3), b: new THREE.Vector3(-8.6, 2.65, 3.6), sag: 0.42, count: 9, palette: [0xf472b6, 0xfde047, 0xfffbeb] },
+      { a: new THREE.Vector3(plazaPts[5].x, 3.05, plazaPts[5].z), b: new THREE.Vector3(9.4, 2.75, -0.5), sag: 0.48, count: 9 },
+      // Village Market Canopy Strands
+      { a: new THREE.Vector3(-16.2, 2.75, 7.6), b: new THREE.Vector3(-13.8, 2.75, 11.4), sag: 0.35, count: 9 },
+      { a: new THREE.Vector3(-13.8, 2.75, 11.4), b: new THREE.Vector3(-10.6, 2.75, 14.2), sag: 0.35, count: 9 },
+      // Avenue Festive Arches
+      { a: new THREE.Vector3(-2.45, 3.18, 27.5), b: new THREE.Vector3(2.45, 3.18, 27.5), sag: 0.32, count: 9 },
+      { a: new THREE.Vector3(-2.45, 3.18, -27.5), b: new THREE.Vector3(2.45, 3.18, -27.5), sag: 0.32, count: 9 },
+      // Train Station Canopy Serial Strand
+      { a: new THREE.Vector3(-5.0, 2.92, -49.0), b: new THREE.Vector3(5.0, 2.92, -49.0), sag: 0.35, count: 13, palette: [0xfde047, 0xfbbf24, 0xfffbeb] },
+      // Farm Entrance & Barn Serial Strand
+      { a: new THREE.Vector3(-41.5, 3.15, 4.5), b: new THREE.Vector3(-51.8, 3.65, 12.2), sag: 0.55, count: 12, palette: [0xfde047, 0xfb923c, 0xfef3c7] },
+    ];
+    // Social Gathering Square 6-sided pergola serial garlands
+    for (let i = 0; i < 6; i++) {
+      const a0 = (i / 6) * Math.PI * 2;
+      const a1 = ((i + 1) / 6) * Math.PI * 2;
+      serialSpecs.push({
+        a: new THREE.Vector3(Math.cos(a0) * 4.5, 3.36, -10.8 + Math.sin(a0) * 4.5),
+        b: new THREE.Vector3(Math.cos(a1) * 4.5, 3.36, -10.8 + Math.sin(a1) * 4.5),
+        sag: 0.38,
+        count: 9,
+      });
+    }
+    serialSpecs.forEach((sp) => {
+      const strand = buildSerialLightStrand(sp.a, sp.b, sp.sag, sp.count, sp.palette);
+      this.root.add(strand);
+    });
+
+    // Soft colored shimmer reflections below plaza serial strings & on fountain/pond water
+    const glintGeo = new THREE.CircleGeometry(0.95, 16);
+    const poolReflectColors = [0xffd166, 0xff6b9d, 0x6ee7b7, 0x7dd3fc, 0xfde047];
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const r = i % 2 === 0 ? 5.2 : 9.4;
+      const refMesh = new THREE.Mesh(
+        glintGeo,
+        new THREE.MeshBasicMaterial({
+          map: glowTex,
+          color: poolReflectColors[i % poolReflectColors.length],
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      refMesh.rotation.x = -Math.PI / 2;
+      refMesh.position.set(Math.cos(a) * r, 0.036, Math.sin(a) * r);
+      this.root.add(refMesh);
+      this.serialFloorPools.push({ mesh: refMesh, phase: i * 0.65, baseOpacity: 0.24 });
+    }
+
+    // Water Shimmer Reflection Glints on Fountain (0,0) & Farm Duck Pond (-67.2, 22.8)
+    const waterGlintGeo = new THREE.CircleGeometry(0.45, 12);
+    for (const [gx, gy, gz, sc, col, ph] of [
+      [0.45, 0.585, 0.35, 1.0, 0x93c5fd, 0.2],
+      [-0.55, 0.585, -0.32, 0.9, 0xfde047, 1.5],
+      [0.15, 0.585, -0.7, 0.85, 0xff9ec7, 2.7],
+      [-67.2, 0.08, 22.4, 1.35, 0xbae6fd, 0.8],
+      [-66.4, 0.08, 23.3, 1.1, 0xfde68a, 2.2],
+    ] as const) {
+      const wg = new THREE.Mesh(
+        waterGlintGeo,
+        new THREE.MeshBasicMaterial({
+          map: glowTex,
+          color: col,
+          transparent: true,
+          opacity: 0,
+          blending: THREE.AdditiveBlending,
+          depthWrite: false,
+        })
+      );
+      wg.rotation.x = -Math.PI / 2;
+      wg.position.set(gx, gy, gz);
+      this.root.add(wg);
+      this.waterGlints.push({ mesh: wg, baseScale: sc, phase: ph });
+    }
+
+    // Night Sky: Crescent/Full Moon + Glow Halo + 360 Twinkling Stars
+    const starCount = 360;
+    const starPos = new Float32Array(starCount * 3);
+    const starCols = new Float32Array(starCount * 3);
+    const starPalette = [
+      new THREE.Color(0xffffff),
+      new THREE.Color(0xdbeafe),
+      new THREE.Color(0xfef3c7),
+      new THREE.Color(0xc7d2fe),
+    ];
+    for (let i = 0; i < starCount; i++) {
+      const theta = Math.random() * Math.PI * 2;
+      const phi = Math.random() * Math.PI * 0.42 + 0.08;
+      const rad = 148 + Math.random() * 24;
+      starPos[i * 3] = Math.cos(theta) * Math.cos(phi) * rad;
+      starPos[i * 3 + 1] = Math.sin(phi) * rad;
+      starPos[i * 3 + 2] = Math.sin(theta) * Math.cos(phi) * rad;
+      const c = starPalette[i % starPalette.length];
+      starCols[i * 3] = c.r;
+      starCols[i * 3 + 1] = c.g;
+      starCols[i * 3 + 2] = c.b;
+    }
+    const starGeo = new THREE.BufferGeometry();
+    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
+    starGeo.setAttribute('color', new THREE.BufferAttribute(starCols, 3));
+    this.starMat = new THREE.PointsMaterial({
+      map: glowTex,
+      size: 1.85,
+      sizeAttenuation: true,
+      vertexColors: true,
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      fog: false,
+    });
+    const stars = new THREE.Points(starGeo, this.starMat);
+    this.nightSkyGroup.add(stars);
+
+    this.moonMat = new THREE.MeshBasicMaterial({
+      color: 0xf8fafc,
+      transparent: true,
+      opacity: 0,
+      fog: false,
+    });
+    const moon = new THREE.Mesh(new THREE.SphereGeometry(5.2, 24, 24), this.moonMat);
+    moon.position.set(48, 66, -78);
+    this.nightSkyGroup.add(moon);
+
+    this.moonHalo = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: glowTex,
+        color: 0x93c5fd,
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      })
+    );
+    this.moonHalo.position.set(48, 66, -78);
+    this.moonHalo.scale.set(28, 28, 1);
+    this.nightSkyGroup.add(this.moonHalo);
+    this.nightSkyGroup.visible = false;
+    this.root.add(this.nightSkyGroup);
+
+    // Collect all dynamic night-mode materials & headlight rigs across TownScene
+    this.root.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.userData.serialBulb && m.isMesh) {
+        this.serialBulbs.push({
+          mat: m.material as THREE.MeshStandardMaterial,
+          colorHex: m.userData.bulbColor as number,
+          phase: m.userData.bulbPhase as number,
+        });
+      } else if (obj.userData.serialHalo && (obj as THREE.Sprite).isSprite) {
+        this.serialHalos.push({
+          sprite: obj as THREE.Sprite,
+          phase: obj.userData.bulbPhase as number,
+        });
+      } else if (m.userData.nightWindow && m.isMesh) {
+        this.nightWindows.push({
+          mat: m.material as THREE.MeshStandardMaterial,
+          dayEmissive: (m.userData.dayEmissive as number) ?? 0.12,
+          nightEmissive: (m.userData.nightEmissive as number) ?? 1.6,
+        });
+      } else if (m.userData.nightGlow && m.isMesh) {
+        this.nightGlows.push({
+          mat: m.material as THREE.MeshStandardMaterial,
+          dayEmissive: (m.userData.dayEmissive as number) ?? 0.2,
+          nightEmissive: (m.userData.nightEmissive as number) ?? 2.4,
+        });
+      } else if (m.userData.headlightLens && m.isMesh) {
+        this.headlightLenses.push(m.material as THREE.MeshStandardMaterial);
+      } else if (m.userData.taillightLens && m.isMesh) {
+        this.taillightLenses.push(m.material as THREE.MeshStandardMaterial);
+      } else if (obj.name === 'headlightRig') {
+        this.headlightRigs.push(obj);
+      }
     });
 
     const cloudMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+    this.cloudMat = cloudMat;
     const cloudPositions = [
       [-32, 18, -32],
       [8, 20, -42],
@@ -1467,7 +1905,7 @@ export class TownScene {
     this.pendingEnterAfterWalk = null;
     this.enteringBuilding = null;
     this.targetRing.visible = false;
-    this.avatarHolder.position.set(0, 0.34, 8.4);
+    this.avatarHolder.position.set(0, 0.264, 8.4);
     this.avatarHolder.rotation.y = 0;
   }
 
@@ -1488,7 +1926,7 @@ export class TownScene {
         return;
       }
     }
-    this.avatarHolder.position.set(0, 0.1, 4.8);
+    this.avatarHolder.position.set(0, 0.02, 4.8);
     this.avatarHolder.rotation.y = Math.PI;
     this.updateProximity();
   }
@@ -1501,10 +1939,10 @@ export class TownScene {
   public walkToPoint(point: THREE.Vector3) {
     if (this.enteringBuilding) return;
     const [rx, rz] = this.resolveCollision(point.x, point.z, 0.65);
-    const clamped = new THREE.Vector3(rx, 0.1, rz);
+    const clamped = new THREE.Vector3(rx, 0.02, rz);
     this.walkTarget = clamped;
     this.pendingEnterAfterWalk = null;
-    this.targetRing.position.set(clamped.x, 0.13, clamped.z);
+    this.targetRing.position.set(clamped.x, 0.045, clamped.z);
     this.targetRing.visible = true;
   }
 
@@ -1514,7 +1952,7 @@ export class TownScene {
     if (!b) return;
     this.walkTarget = b.doorstepWorld.clone();
     this.pendingEnterAfterWalk = autoEnter ? mode : null;
-    this.targetRing.position.set(this.walkTarget.x, 0.13, this.walkTarget.z);
+    this.targetRing.position.set(this.walkTarget.x, 0.045, this.walkTarget.z);
     this.targetRing.visible = true;
     sound.click();
   }
@@ -1542,7 +1980,7 @@ export class TownScene {
   }
 
   public setFirstPersonPlayerPos(x: number, z: number) {
-    this.avatarHolder.position.set(x, 0.1, z);
+    this.avatarHolder.position.set(x, 0.02, z);
     this.updateProximity();
   }
 
@@ -1555,7 +1993,9 @@ export class TownScene {
       ...this.buildings.map((b) => b.collider),
       ...this.farmPlots.map((p) => p.collider),
       this.plazaFloor,
+      this.farmGrassFloor,
       this.meadowFloor,
+      this.outerGrassFloor,
     ];
   }
 
@@ -1645,40 +2085,50 @@ export class TownScene {
   }
 
   public updateAmbientAudio(px: number, pz: number, delta: number) {
-    // 1. Road vehicles nearby
+    // 1. Road vehicles nearby (expanded hearing radius + ice cream chime & bus/van engines)
     this.sfxRoadTimer -= delta;
     if (this.sfxRoadTimer <= 0) {
       let minRoadDist = 999;
+      let nearestKind: 'van' | 'bus' | 'icecream' | 'mail' = 'van';
       for (const v of this.ringVehicles) {
         const d = Math.hypot(px - v.group.position.x, pz - v.group.position.z);
-        if (d < minRoadDist) minRoadDist = d;
+        if (d < minRoadDist) {
+          minRoadDist = d;
+          nearestKind = v.kind;
+        }
       }
       if (this.mailCart) {
         const d = Math.hypot(px - this.mailCart.position.x, pz - this.mailCart.position.z);
-        if (d < minRoadDist) minRoadDist = d;
+        if (d < minRoadDist) {
+          minRoadDist = d;
+          nearestKind = 'mail';
+        }
       }
-      if (minRoadDist < 15) {
-        sound.vehiclePass(Math.max(0.2, 1 - minRoadDist / 15));
-        this.sfxRoadTimer = 2.6 + Math.random() * 1.8;
+      if (minRoadDist < 34) {
+        sound.vehiclePass(Math.max(0.28, 1 - minRoadDist / 34), nearestKind);
+        this.sfxRoadTimer = 2.0 + Math.random() * 1.4;
       } else {
-        this.sfxRoadTimer = 0.7;
+        this.sfxRoadTimer = 0.6;
       }
     }
 
-    // 2. Train chug & whistle
+    // 2. Train chug & whistle (audible across plaza, north town, and railway!)
     this.sfxTrainTimer -= delta;
     if (this.sfxTrainTimer <= 0 && this.trainGroup) {
       const td = Math.hypot(px - this.trainGroup.position.x, pz - this.trainGroup.position.z);
-      if (td < 38) {
-        const vol = Math.max(0.2, 1 - td / 38);
-        sound.trainChugAndWhistle(vol, Math.abs(this.trainGroup.position.x - px) < 16);
-        this.sfxTrainTimer = 2.4;
+      if (td < 78) {
+        const vol = Math.max(0.24, 1 - td / 78);
+        const whistleNow =
+          Math.abs(this.trainGroup.position.x - px) < 22 ||
+          Math.abs(this.trainGroup.position.x) < 16;
+        sound.trainChugAndWhistle(vol, whistleNow);
+        this.sfxTrainTimer = td < 36 ? 1.35 : 1.95;
       } else {
-        this.sfxTrainTimer = 0.8;
+        this.sfxTrainTimer = 0.7;
       }
     }
 
-    // 3. Overhead planes
+    // 3. Overhead propeller planes
     this.sfxPlaneTimer -= delta;
     if (this.sfxPlaneTimer <= 0) {
       let minPlaneDist = 999;
@@ -1686,11 +2136,11 @@ export class TownScene {
         const d = Math.hypot(px - pl.group.position.x, pz - pl.group.position.z);
         if (d < minPlaneDist) minPlaneDist = d;
       }
-      if (minPlaneDist < 26) {
-        sound.planeFlyover(Math.max(0.22, 1 - minPlaneDist / 26));
-        this.sfxPlaneTimer = 4.2 + Math.random() * 2.2;
+      if (minPlaneDist < 48) {
+        sound.planeFlyover(Math.max(0.28, 1 - minPlaneDist / 48));
+        this.sfxPlaneTimer = 2.8 + Math.random() * 1.6;
       } else {
-        this.sfxPlaneTimer = 1.0;
+        this.sfxPlaneTimer = 0.8;
       }
     }
 
@@ -1700,10 +2150,24 @@ export class TownScene {
       if (px < -35 && pz > -18 && pz < 35) {
         const kinds: ('cow' | 'chicken' | 'duck' | 'horse')[] = ['cow', 'chicken', 'duck', 'horse'];
         const chosen = kinds[Math.floor(Math.random() * kinds.length)];
-        sound.farmAnimal(chosen, 0.75);
-        this.sfxFarmTimer = 3.2 + Math.random() * 2.6;
+        sound.farmAnimal(chosen, 0.85);
+        this.sfxFarmTimer = 2.8 + Math.random() * 2.2;
       } else {
-        this.sfxFarmTimer = 1.2;
+        this.sfxFarmTimer = 1.0;
+      }
+    }
+
+    // 5. Village Plaza / Park / Social Square gentle crowd chatter
+    this.sfxCrowdTimer -= delta;
+    if (this.sfxCrowdTimer <= 0) {
+      const inPlazaOrPark =
+        Math.hypot(px, pz) < 20 || (px > 12 && pz > 12 && pz < 30);
+      if (inPlazaOrPark) {
+        if (Math.random() > 0.4) sound.crowdMurmur(0.65);
+        else sound.pedestrianChatter(0.65);
+        this.sfxCrowdTimer = 3.0 + Math.random() * 2.4;
+      } else {
+        this.sfxCrowdTimer = 1.2;
       }
     }
   }
@@ -1740,7 +2204,7 @@ export class TownScene {
   }
 
   public update(delta: number, elapsed: number, isAvatarMode: boolean) {
-    // 1. Building hover & hinged door flip animation
+    // 1. Building hover & hinged door flip animation + Bakery Chimney Smoke Drift
     for (const b of this.buildings) {
       const s = THREE.MathUtils.damp(b.group.scale.x, b.targetScale, 10, delta);
       b.group.scale.setScalar(s);
@@ -1749,6 +2213,34 @@ export class TownScene {
       if (b.doorPivot) {
         b.doorPivot.rotation.y = -b.doorOpen * Math.PI * 0.68;
       }
+    }
+    for (const puff of this.bakerySmokePuffs) {
+      const ph = ((elapsed * 0.55 + (puff.userData.phase as number)) % 1);
+      const bx = puff.userData.baseX as number;
+      const by = puff.userData.baseY as number;
+      puff.position.set(bx + Math.sin(elapsed * 2 + ph * 4) * 0.14 + ph * 0.25, by + ph * 1.15, -0.55);
+      puff.scale.setScalar(0.75 + ph * 0.85);
+      (puff.material as THREE.MeshStandardMaterial).opacity = (1 - ph) * 0.78;
+    }
+
+    // Central Fountain Water Jet & Shimmering Ripple
+    if (this.fountainSpout) {
+      this.fountainSpout.scale.set(
+        1 + Math.sin(elapsed * 7) * 0.08,
+        1 + Math.sin(elapsed * 5.5) * 0.16,
+        1 + Math.cos(elapsed * 7) * 0.08
+      );
+      this.fountainSpout.rotation.y = elapsed * 2.2;
+    }
+    if (this.fountainRipple) {
+      const rp = (elapsed * 0.85) % 1;
+      const rs = 0.65 + rp * 1.45;
+      this.fountainRipple.scale.setScalar(rs);
+      (this.fountainRipple.material as THREE.MeshBasicMaterial).opacity = (1 - rp) * 0.6;
+    }
+    if (this.targetRing.visible) {
+      const pulse = 1 + Math.sin(elapsed * 6) * 0.14;
+      this.targetRing.scale.setScalar(pulse);
     }
 
     // 2. Clouds drift
@@ -1759,13 +2251,17 @@ export class TownScene {
       c.position.x = baseX + Math.sin(elapsed * speed * 0.35 + phase) * 2.8;
     }
 
-    // 2a. Delivery vans, Village Bus & Ice Cream Truck along paved ring roads
+    // 2a. Delivery vans, Village Bus & Ice Cream Truck along paved ring roads + spinning wheels
     for (const v of this.ringVehicles) {
       v.angle += v.speed * delta;
       const vx = Math.cos(v.angle) * v.radius;
       const vz = Math.sin(v.angle) * v.radius;
       v.group.position.set(vx, 0.02, vz);
       v.group.rotation.y = v.speed >= 0 ? -v.angle : -v.angle + Math.PI;
+      const wheelSpin = Math.abs(v.speed * v.radius) * delta * 3.1;
+      for (const w of v.wheels) {
+        w.rotation.x += wheelSpin;
+      }
     }
 
     // Mail Cart cruising along East-West Boulevard (east on z=+0.9, west on z=-0.9)
@@ -1781,13 +2277,25 @@ export class TownScene {
         this.mailCart.position.set(THREE.MathUtils.lerp(54, -54, t), 0.02, -0.9);
         this.mailCart.rotation.y = -Math.PI / 2;
       }
+      for (const w of this.mailCartWheels) {
+        w.rotation.x += delta * 14;
+      }
     }
 
-    // Scenic Valley Express Train along the North Railway (z = -44.0)
+    // Scenic Valley Express Train along the North Railway (z = -44.0) + Spinning Wheels & Steam Puffs
     if (this.trainGroup) {
       this.trainX += delta * 11.5;
       if (this.trainX > 82) this.trainX = -82;
       this.trainGroup.position.x = this.trainX;
+      for (const w of this.trainWheels) {
+        w.rotation.z -= delta * 14;
+      }
+      for (const puff of this.trainSmokePuffs) {
+        const t = (elapsed * 1.15 + (puff.userData.phase as number)) % 1;
+        puff.position.set(6.2 - t * 4.2, 2.95 + t * 2.1, Math.sin(elapsed * 3 + t * 5) * 0.14);
+        puff.scale.setScalar(0.65 + t * 1.45);
+        (puff.material as THREE.MeshStandardMaterial).opacity = (1 - t) * 0.8;
+      }
     }
 
     // Flights circling overhead in the village sky
@@ -1855,6 +2363,7 @@ export class TownScene {
     for (const duck of this.ducks) {
       const ang = elapsed * 0.55 + duck.phase;
       duck.group.position.x = duck.cx + Math.cos(ang) * 1.15;
+      duck.group.position.y = 0.1 + Math.sin(elapsed * 3.4 + duck.phase) * 0.025;
       duck.group.position.z = duck.cz + Math.sin(ang) * 1.15;
       duck.group.rotation.y = -ang;
     }
@@ -1877,13 +2386,23 @@ export class TownScene {
       const rightLeg = w.group.getObjectByName('rightLeg');
       const leftArm = w.group.getObjectByName('leftArm');
       const rightArm = w.group.getObjectByName('rightArm');
+      let stepBounce = 0;
 
       if (w.pauseTimer > 0) {
         w.pauseTimer -= delta;
         if (leftLeg) leftLeg.rotation.x = THREE.MathUtils.damp(leftLeg.rotation.x, 0, 10, delta);
         if (rightLeg) rightLeg.rotation.x = THREE.MathUtils.damp(rightLeg.rotation.x, 0, 10, delta);
-        if (leftArm) leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, 0, 10, delta);
-        if (rightArm) rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, 0, 10, delta);
+        if (leftArm) leftArm.rotation.x = THREE.MathUtils.damp(leftArm.rotation.x, Math.sin(elapsed * 2 + w.walkPhase) * 0.08, 8, delta);
+        // Subtle friendly wave when player stands near a paused villager!
+        const distPlayer = Math.hypot(
+          this.avatarHolder.position.x - w.group.position.x,
+          this.avatarHolder.position.z - w.group.position.z
+        );
+        if (rightArm) {
+          const wave = distPlayer < 5.5 ? -1.45 + Math.sin(elapsed * 7.5 + w.walkPhase) * 0.35 : 0;
+          rightArm.rotation.x = THREE.MathUtils.damp(rightArm.rotation.x, wave, 8, delta);
+        }
+        w.group.rotation.y += Math.sin(elapsed * 1.1 + w.walkPhase) * delta * 0.35;
       } else if (dist > 0.16) {
         const step = Math.min(dist, w.speed * delta);
         const prevX = w.group.position.x;
@@ -1918,6 +2437,7 @@ export class TownScene {
 
         w.walkPhase += delta * 12;
         const swing = Math.sin(w.walkPhase) * 0.55;
+        stepBounce = Math.abs(Math.sin(w.walkPhase)) * 0.04;
         if (leftLeg) leftLeg.rotation.x = swing;
         if (rightLeg) rightLeg.rotation.x = -swing;
         if (leftArm) leftArm.rotation.x = -swing * 0.65;
@@ -1926,7 +2446,7 @@ export class TownScene {
         w.wpIdx = (w.wpIdx + 1) % w.waypoints.length;
         w.pauseTimer = 1.4 + Math.random() * 2.2;
       }
-      w.group.position.y = 0.1 + Math.sin(elapsed * 2.4 + w.walkPhase) * 0.02;
+      w.group.position.y = 0.02 + stepBounce + Math.sin(elapsed * 2.4 + w.walkPhase) * 0.015;
     }
 
     // 2d. Lively Village Conversations Speech Bubbles (Farmer speaks immediately when player enters Farm!)
@@ -2035,7 +2555,7 @@ export class TownScene {
     }
 
     const distDais = Math.hypot(this.avatarHolder.position.x, this.avatarHolder.position.z - 8.4);
-    this.avatarHolder.position.y = distDais < 1.45 ? 0.34 : 0.1;
+    this.avatarHolder.position.y = distDais < 1.45 ? 0.264 : 0.02;
 
     if (this.avatarGroup) {
       const leftLeg = this.avatarGroup.getObjectByName('leftLeg');
@@ -2058,6 +2578,206 @@ export class TownScene {
     }
 
     this.updateProximity();
+  }
+
+  public updateNightFactor(nightFactor: number, elapsed: number, camX: number, camZ: number) {
+    const nf = THREE.MathUtils.clamp(nightFactor, 0, 1);
+
+    // 1. Night Sky (Stars, Moon & Twilight Clouds)
+    this.nightSkyGroup.visible = nf > 0.02;
+    if (this.nightSkyGroup.visible) {
+      this.starMat.opacity = nf * (0.82 + Math.sin(elapsed * 2.1) * 0.12);
+      this.moonMat.opacity = nf;
+      (this.moonHalo.material as THREE.SpriteMaterial).opacity = nf * 0.52;
+    }
+    _nightColB.setHex(0x23304d);
+    _nightCol.setHex(0xffffff).lerp(_nightColB, nf);
+    this.cloudMat.color.copy(_nightCol);
+
+    // 2. Reflective Surfaces at Night (Roads, Cobbles, Brown Ground & Fountain Water)
+    this.roadMat.roughness = THREE.MathUtils.lerp(0.86, 0.34, nf);
+    this.roadMat.metalness = THREE.MathUtils.lerp(0.02, 0.16, nf);
+    this.roadMat.envMapIntensity = THREE.MathUtils.lerp(0.18, 0.9, nf);
+
+    this.plazaMat.roughness = THREE.MathUtils.lerp(0.9, 0.42, nf);
+    this.plazaMat.metalness = THREE.MathUtils.lerp(0.0, 0.08, nf);
+    this.plazaMat.envMapIntensity = THREE.MathUtils.lerp(0.12, 0.72, nf);
+
+    this.groundMat.roughness = THREE.MathUtils.lerp(0.94, 0.64, nf);
+    this.groundMat.envMapIntensity = THREE.MathUtils.lerp(0.06, 0.35, nf);
+
+    this.fountainWaterMat.roughness = THREE.MathUtils.lerp(0.12, 0.04, nf);
+    this.fountainWaterMat.envMapIntensity = THREE.MathUtils.lerp(0.6, 1.4, nf);
+
+    // 3. Streetlights (Lamppost Glass, Halo Sprites, Ground Reflection Pools + Nearest-6 Real PointLights)
+    _nightColB.setHex(0xffe6a3);
+    for (const lp of this.lampPosts) {
+      lp.glassMat.emissiveIntensity = THREE.MathUtils.lerp(0.05, 2.7, nf);
+      _nightCol.setHex(0xf1f5f9).lerp(_nightColB, nf);
+      lp.glassMat.color.copy(_nightCol);
+      (lp.halo.material as THREE.SpriteMaterial).opacity = nf * 0.62;
+      (lp.groundPool.material as THREE.MeshBasicMaterial).opacity = nf * 0.34;
+    }
+
+    if (nf > 0.02) {
+      const ranked = this.lampPosts
+        .map((lp, idx) => ({
+          idx,
+          d2: (lp.x - camX) * (lp.x - camX) + (lp.z - camZ) * (lp.z - camZ),
+        }))
+        .sort((a, b) => a.d2 - b.d2);
+
+      for (let i = 0; i < this.lampPointPool.length; i++) {
+        const pl = this.lampPointPool[i];
+        const pick = ranked[i];
+        if (pick) {
+          const lp = this.lampPosts[pick.idx];
+          pl.position.set(lp.x, 3.15, lp.z);
+          pl.intensity = nf * 6.5;
+        } else {
+          pl.intensity = 0;
+        }
+      }
+    } else {
+      for (const pl of this.lampPointPool) pl.intensity = 0;
+    }
+
+    for (const fl of this.festiveLights) {
+      fl.light.intensity = nf * fl.maxIntensity;
+    }
+
+    // 4. Serial String Lights + Twinkle + Cobble Reflection Shimmers
+    for (const sb of this.serialBulbs) {
+      const twinkle = 0.78 + 0.22 * Math.sin(elapsed * 3.6 + sb.phase);
+      sb.mat.emissiveIntensity = THREE.MathUtils.lerp(0.04, 2.85 * twinkle, nf);
+      _nightColB.setHex(sb.colorHex);
+      _nightCol.setHex(0xe2e8f0).lerp(_nightColB, nf);
+      sb.mat.color.copy(_nightCol);
+    }
+    for (const sh of this.serialHalos) {
+      const twinkle = 0.75 + 0.25 * Math.sin(elapsed * 3.6 + sh.phase);
+      (sh.sprite.material as THREE.SpriteMaterial).opacity = nf * 0.68 * twinkle;
+    }
+    for (const fp of this.serialFloorPools) {
+      const shimmer = 0.78 + 0.22 * Math.sin(elapsed * 2.4 + fp.phase);
+      (fp.mesh.material as THREE.MeshBasicMaterial).opacity = nf * fp.baseOpacity * shimmer;
+    }
+
+    // 5. Shimmering Water Reflections (Fountain + Duck Pond)
+    for (const wg of this.waterGlints) {
+      const pulse = 0.8 + 0.28 * Math.sin(elapsed * 3.2 + wg.phase);
+      wg.mesh.scale.setScalar(wg.baseScale * pulse);
+      (wg.mesh.material as THREE.MeshBasicMaterial).opacity = nf * (0.28 + 0.14 * Math.sin(elapsed * 2.6 + wg.phase));
+    }
+
+    // 6. Vehicle Headlights, Taillights, Volumetric Beams & 2 Dynamic SpotLights
+    for (const hm of this.headlightLenses) {
+      hm.emissiveIntensity = THREE.MathUtils.lerp(0.2, 3.4, nf);
+    }
+    for (const tm of this.taillightLenses) {
+      tm.emissiveIntensity = THREE.MathUtils.lerp(0.22, 2.6, nf);
+    }
+    for (const rig of this.headlightRigs) {
+      rig.visible = nf > 0.04;
+      if (rig.visible) {
+        rig.traverse((ch) => {
+          if (ch.userData.headlightBeamMesh) {
+            const mat = (ch as THREE.Mesh).material as THREE.MeshBasicMaterial;
+            mat.opacity = ((ch.userData.baseOpacity as number) ?? 0.26) * nf;
+          } else if (ch.userData.headlightFlare) {
+            ((ch as THREE.Sprite).material as THREE.SpriteMaterial).opacity = 0.78 * nf;
+          }
+        });
+      }
+    }
+
+    if (nf > 0.04) {
+      // Collect mobile road vehicles + mail cart + train for dynamic SpotLights
+      const movers: { x: number; y: number; z: number; fx: number; fz: number; d2: number }[] = [];
+      for (const v of this.ringVehicles) {
+        const yaw = v.group.rotation.y;
+        const fx = Math.sin(yaw);
+        const fz = Math.cos(yaw);
+        const px = v.group.position.x + fx * 1.5;
+        const pz = v.group.position.z + fz * 1.5;
+        movers.push({
+          x: px,
+          y: 0.72,
+          z: pz,
+          fx,
+          fz,
+          d2: (px - camX) * (px - camX) + (pz - camZ) * (pz - camZ),
+        });
+      }
+      if (this.mailCart) {
+        const yaw = this.mailCart.rotation.y;
+        const fx = Math.sin(yaw);
+        const fz = Math.cos(yaw);
+        const px = this.mailCart.position.x + fx * 0.9;
+        const pz = this.mailCart.position.z + fz * 0.9;
+        movers.push({
+          x: px,
+          y: 0.72,
+          z: pz,
+          fx,
+          fz,
+          d2: (px - camX) * (px - camX) + (pz - camZ) * (pz - camZ),
+        });
+      }
+      if (this.trainGroup) {
+        const px = this.trainGroup.position.x + 6.9;
+        const pz = this.trainGroup.position.z;
+        movers.push({
+          x: px,
+          y: 1.75,
+          z: pz,
+          fx: 1,
+          fz: 0,
+          d2: (px - camX) * (px - camX) + (pz - camZ) * (pz - camZ),
+        });
+      }
+      movers.sort((a, b) => a.d2 - b.d2);
+      for (let i = 0; i < this.rovingHeadlightSpots.length; i++) {
+        const slot = this.rovingHeadlightSpots[i];
+        const m = movers[i];
+        if (m) {
+          slot.spot.position.set(m.x, m.y, m.z);
+          slot.target.position.set(m.x + m.fx * 7.5, 0.05, m.z + m.fz * 7.5);
+          slot.target.updateMatrixWorld();
+          slot.spot.intensity = nf * 14.0;
+        } else {
+          slot.spot.intensity = 0;
+        }
+      }
+    } else {
+      for (const slot of this.rovingHeadlightSpots) slot.spot.intensity = 0;
+    }
+
+    // 7. Building Windows, Sconces, Social Lanterns, Runway Lights, Ambulance & Control Tower Beacons
+    for (const w of this.nightWindows) {
+      w.mat.emissiveIntensity = THREE.MathUtils.lerp(w.dayEmissive, w.nightEmissive, nf);
+    }
+    for (const g of this.nightGlows) {
+      g.mat.emissiveIntensity = THREE.MathUtils.lerp(g.dayEmissive, g.nightEmissive, nf);
+    }
+    for (let i = 0; i < this.runwayLights.length; i++) {
+      const chase = 0.72 + 0.28 * Math.sin(elapsed * 4.5 - i * 0.7);
+      this.runwayLights[i].emissiveIntensity = THREE.MathUtils.lerp(0.08, 2.4 * chase, nf);
+    }
+    if (this.ambulanceGroup) {
+      const beacon = this.ambulanceGroup.getObjectByName('ambulanceBeacon') as THREE.Mesh | undefined;
+      if (beacon) {
+        const bm = beacon.material as THREE.MeshStandardMaterial;
+        const flash = Math.sin(elapsed * 10) > 0;
+        bm.emissive.setHex(flash ? 0x0284c7 : 0xef4444);
+        bm.emissiveIntensity = THREE.MathUtils.lerp(0.9, flash ? 3.2 : 2.8, nf);
+      }
+    }
+    if (this.towerBeaconMesh) {
+      const tm = this.towerBeaconMesh.material as THREE.MeshStandardMaterial;
+      const pulse = Math.max(0.25, Math.sin(elapsed * 4.2));
+      tm.emissiveIntensity = THREE.MathUtils.lerp(0.2, 3.0 * pulse, nf);
+    }
   }
 
   private moveAvatarToward(target: THREE.Vector3, delta: number, speed: number, ignoreCollision: boolean): boolean {
